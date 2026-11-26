@@ -52,6 +52,8 @@ public enum QuotaDisplayMode: String, Codable, CaseIterable, Identifiable, Senda
 public enum SummaryWindowMode: String, Codable, CaseIterable, Identifiable, Sendable {
     /// Muestra únicamente la cuota principal de 7 días (o la de 5h si el pool no tiene semanal).
     case weeklyOnly = "weeklyOnly"
+    /// Muestra únicamente la ventana de 5 horas.
+    case burstOnly = "burstOnly"
     /// Muestra las ventanas de 5 horas y 7 días, en ese orden.
     case weeklyAndBurst = "weeklyAndBurst"
 
@@ -64,16 +66,10 @@ public enum SummaryWindowMode: String, Codable, CaseIterable, Identifiable, Send
 
 /// Estilo de visualización del resumen de 5h y 7d.
 public enum DualWindowLayoutStyle: String, Codable, CaseIterable, Identifiable, Sendable {
-    /// Opción 1: Dos líneas apiladas por cada pool (arriba 79% 5h, abajo 34% 7d).
-    case stackedTwoLines = "stackedTwoLines"
-    /// Opción 2A: En una línea con la 7d entre paréntesis: ❋ 79% (34% 7d).
-    case parentheses5h = "parentheses5h"
-    /// Opción 2B: En una línea con subíndices y barra vertical entre IAs: ❋ 79%₅ₕ 34%₇𝒹 │ ⏣ 95%₅ₕ 78%₇𝒹.
-    case subscripts = "subscripts"
-    /// Opción 3: Mini cápsulas (Pills) por IA: [ ❋ 79% 5h · 34% 7d ].
+    /// Mini cápsulas (Pills) por IA: [ ❋ 79% 5h · 34% 7d ].
     case capsulePills = "capsulePills"
-    /// Opción 4: En línea clásica con punto intermedio: ❋ 79% 5h · 34% 7d.
-    case inlineDot = "inlineDot"
+    /// Dos líneas apiladas por cada pool (arriba 79% 5h, abajo 34% 7d).
+    case stackedTwoLines = "stackedTwoLines"
 
     public var id: String { rawValue }
 
@@ -90,12 +86,41 @@ public struct ProviderSummaryTokens: Equatable, Sendable {
     public let tag: String?
     public let weekly7dText: String?
     public let weekly7dRemaining: Double?
+    public let weekly7dResetText: String?
     public let burst5hText: String?
     public let burst5hRemaining: Double?
     public let burst5hIsShared: Bool
     public let burst5hDetail: String?
     public let singleText: String
     public let statusRemainingPercent: Double
+
+    public init(
+        provider: AIProviderKind,
+        poolId: String,
+        tag: String?,
+        weekly7dText: String?,
+        weekly7dRemaining: Double?,
+        weekly7dResetText: String? = nil,
+        burst5hText: String?,
+        burst5hRemaining: Double?,
+        burst5hIsShared: Bool,
+        burst5hDetail: String?,
+        singleText: String,
+        statusRemainingPercent: Double
+    ) {
+        self.provider = provider
+        self.poolId = poolId
+        self.tag = tag
+        self.weekly7dText = weekly7dText
+        self.weekly7dRemaining = weekly7dRemaining
+        self.weekly7dResetText = weekly7dResetText
+        self.burst5hText = burst5hText
+        self.burst5hRemaining = burst5hRemaining
+        self.burst5hIsShared = burst5hIsShared
+        self.burst5hDetail = burst5hDetail
+        self.singleText = singleText
+        self.statusRemainingPercent = statusRemainingPercent
+    }
 
     public var isDualWindow: Bool {
         burst5hText != nil && weekly7dText != nil
@@ -110,7 +135,7 @@ public enum MenuBarDisplayStyle: String, Codable, CaseIterable, Identifiable, Se
     case logosAndPercentages = "logosAndPercentages"
     case compactInitials = "compactInitials"
     case fullNames = "fullNames"
-    case lowestOnly = "lowestOnly"
+    case highestOnly = "highestOnly"
     case iconOnly = "iconOnly"
 
     public var id: String { rawValue }
@@ -133,6 +158,8 @@ public struct QuotaPreferencesData: Codable, Equatable, Sendable {
     public var dualWindowLayoutStyle: DualWindowLayoutStyle
     /// Ids de los pools (ver `ModelCatalog`) que cada proveedor muestra en la barra superior.
     public var menuBarPoolsByProvider: [String: [String]]
+    public var showWeeklyResetBelowThreshold: Bool
+    public var weeklyResetThresholdPercent: Int
     public var language: AppLanguage
     public var launchAtLogin: Bool
 
@@ -142,8 +169,10 @@ public struct QuotaPreferencesData: Codable, Equatable, Sendable {
         menuBarStyle: MenuBarDisplayStyle = .logosAndPercentages,
         quotaDisplayMode: QuotaDisplayMode = .remaining,
         summaryWindowMode: SummaryWindowMode = .weeklyOnly,
-        dualWindowLayoutStyle: DualWindowLayoutStyle = .stackedTwoLines,
+        dualWindowLayoutStyle: DualWindowLayoutStyle = .capsulePills,
         menuBarPoolsByProvider: [String: [String]] = [:],
+        showWeeklyResetBelowThreshold: Bool = true,
+        weeklyResetThresholdPercent: Int = 10,
         language: AppLanguage = .es,
         launchAtLogin: Bool = false
     ) {
@@ -154,6 +183,8 @@ public struct QuotaPreferencesData: Codable, Equatable, Sendable {
         self.summaryWindowMode = summaryWindowMode
         self.dualWindowLayoutStyle = dualWindowLayoutStyle
         self.menuBarPoolsByProvider = menuBarPoolsByProvider
+        self.showWeeklyResetBelowThreshold = showWeeklyResetBelowThreshold
+        self.weeklyResetThresholdPercent = min(max(weeklyResetThresholdPercent, 1), 100)
         self.language = language
         self.launchAtLogin = launchAtLogin
     }
@@ -161,6 +192,7 @@ public struct QuotaPreferencesData: Codable, Equatable, Sendable {
     enum CodingKeys: String, CodingKey {
         case visibleProviders, menuBarProviders, menuBarStyle, quotaDisplayMode
         case summaryWindowMode, dualWindowLayoutStyle, menuBarPoolsByProvider
+        case showWeeklyResetBelowThreshold, weeklyResetThresholdPercent
         case language, launchAtLogin
     }
 
@@ -172,18 +204,25 @@ public struct QuotaPreferencesData: Codable, Equatable, Sendable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         self.visibleProviders = try container.decodeIfPresent([AIProviderKind].self, forKey: .visibleProviders) ?? AIProviderKind.allCases
         self.menuBarProviders = try container.decodeIfPresent([AIProviderKind].self, forKey: .menuBarProviders) ?? AIProviderKind.allCases
-        self.menuBarStyle = try container.decodeIfPresent(MenuBarDisplayStyle.self, forKey: .menuBarStyle) ?? .logosAndPercentages
+
+        let rawMenuBarStyle = try container.decodeIfPresent(String.self, forKey: .menuBarStyle) ?? ""
+        let migratedMenuBarStyle = rawMenuBarStyle == "lowestOnly" ? "highestOnly" : rawMenuBarStyle
+        self.menuBarStyle = MenuBarDisplayStyle(rawValue: migratedMenuBarStyle) ?? .logosAndPercentages
+
         self.quotaDisplayMode = try container.decodeIfPresent(QuotaDisplayMode.self, forKey: .quotaDisplayMode) ?? .remaining
         // Valores guardados por versiones anteriores, cuando la ventana de 5h era la principal.
         let legacyValues = [
             "fiveHourOnly": "weeklyOnly",
             "fiveHourAndSevenDay": "weeklyAndBurst",
-            "parentheses7d": "parentheses5h"
+            "parentheses7d": "capsulePills",
+            "parentheses5h": "capsulePills",
+            "subscripts": "capsulePills",
+            "inlineDot": "capsulePills"
         ]
         let rawMode = try container.decodeIfPresent(String.self, forKey: .summaryWindowMode) ?? ""
         self.summaryWindowMode = SummaryWindowMode(rawValue: legacyValues[rawMode] ?? rawMode) ?? .weeklyOnly
         let rawStyle = try container.decodeIfPresent(String.self, forKey: .dualWindowLayoutStyle) ?? ""
-        self.dualWindowLayoutStyle = DualWindowLayoutStyle(rawValue: legacyValues[rawStyle] ?? rawStyle) ?? .stackedTwoLines
+        self.dualWindowLayoutStyle = DualWindowLayoutStyle(rawValue: legacyValues[rawStyle] ?? rawStyle) ?? .capsulePills
 
         if let saved = try container.decodeIfPresent([String: [String]].self, forKey: .menuBarPoolsByProvider) {
             self.menuBarPoolsByProvider = saved
@@ -195,23 +234,38 @@ public struct QuotaPreferencesData: Codable, Equatable, Sendable {
                 if let match { result[item.key] = [match.id] }
             }
         }
+        self.showWeeklyResetBelowThreshold = try container.decodeIfPresent(Bool.self, forKey: .showWeeklyResetBelowThreshold) ?? true
+        let decodedThreshold = try container.decodeIfPresent(Int.self, forKey: .weeklyResetThresholdPercent) ?? 10
+        self.weeklyResetThresholdPercent = min(max(decodedThreshold, 1), 100)
         self.language = try container.decodeIfPresent(AppLanguage.self, forKey: .language) ?? .es
         self.launchAtLogin = try container.decodeIfPresent(Bool.self, forKey: .launchAtLogin) ?? false
     }
 
-    /// Ids de los pools elegidos para la barra superior, en el orden del catálogo (por defecto, el Pool General).
+    public func weeklyResetText(for metric: QuotaMetric?) -> String? {
+        guard showWeeklyResetBelowThreshold,
+              let metric,
+              metric.windowKind == .weekly7d,
+              metric.remainingPercent < Double(weeklyResetThresholdPercent),
+              let formatted = metric.formattedCompactResetDate() else {
+            return nil
+        }
+        return formatted
+    }
+
+    /// Ids de los pools elegidos para la barra superior (por defecto, el Pool General del catálogo).
     public func menuBarPoolIds(for provider: AIProviderKind) -> [String] {
-        let catalogIds = ModelCatalog.pools(for: provider).map(\.id)
         let saved = menuBarPoolsByProvider[provider.rawValue] ?? []
-        let selected = catalogIds.filter(saved.contains)
-        return selected.isEmpty ? Array(catalogIds.prefix(1)) : selected
+        if !saved.isEmpty {
+            return saved
+        }
+        return Array(ModelCatalog.pools(for: provider).map(\.id).prefix(1))
     }
 
     /// Pools del snapshot que se muestran en la barra superior (si ninguno de los elegidos existe, el primero disponible).
     public func menuBarPools(for snapshot: ProviderQuotaSnapshot) -> [QuotaPoolGroup] {
         let allPools = snapshot.pools
-        let ids = menuBarPoolIds(for: snapshot.provider)
-        let selected = allPools.filter { ids.contains($0.id) }
+        let saved = menuBarPoolsByProvider[snapshot.provider.rawValue] ?? []
+        let selected = allPools.filter { saved.contains($0.id) }
         return selected.isEmpty ? Array(allPools.prefix(1)) : selected
     }
 
@@ -221,33 +275,29 @@ public struct QuotaPreferencesData: Codable, Equatable, Sendable {
         let pools = menuBarPools(for: snapshot)
         return pools.compactMap { pool in
             guard let primary = pool.primaryMetric else { return nil }
-            let tag = pools.count > 1 ? ModelCatalog.pool(id: pool.id)?.menuBarTag : nil
+            let tag = pools.count > 1 ? (pool.menuBarTag ?? ModelCatalog.pool(id: pool.id)?.menuBarTag) : nil
             let burst = pool.effective5hMetric
             let weekly = pool.weekly7dMetric
+            let weeklyReset = weeklyResetText(for: weekly)
             let isShared = pool.sharingArchitecture == .shared5hAndScopedWeekly
             let burstDetail: String? = isShared ? L10n.shared5hNote(language)
                 : (pool.sharingArchitecture == .independentWeeklyOnly ? L10n.unlimited5h(language) : nil)
 
-            if summaryWindowMode == .weeklyAndBurst {
+            switch summaryWindowMode {
+            case .weeklyAndBurst:
                 let wStr = weekly.map { quotaDisplayMode.formatMenuBarPercent(remainingPercent: $0.remainingPercent) } ?? "—"
                 let bStr = burst.map { quotaDisplayMode.formatMenuBarPercent(remainingPercent: $0.remainingPercent) }
                     ?? (pool.sharingArchitecture == .independentWeeklyOnly ? "∞" : "—")
                 let link = isShared ? "↗" : ""
-                let formatted: String
-                switch dualWindowLayoutStyle {
-                case .stackedTwoLines, .inlineDot, .capsulePills:
-                    formatted = "\(bStr) 5h\(link) · \(wStr) 7d"
-                case .parentheses5h:
-                    formatted = "\(bStr)\(link) (\(wStr) 7d)"
-                case .subscripts:
-                    formatted = "\(bStr)₅ₕ\(link) \(wStr)₇𝒹"
-                }
+                let resetSuffix = weeklyReset.map { " (\($0))" } ?? ""
+                let formatted = "\(bStr) 5h\(link) · \(wStr) 7d\(resetSuffix)"
                 return ProviderSummaryTokens(
                     provider: snapshot.provider,
                     poolId: pool.id,
                     tag: tag,
                     weekly7dText: wStr,
                     weekly7dRemaining: weekly?.remainingPercent,
+                    weekly7dResetText: weeklyReset,
                     burst5hText: bStr,
                     burst5hRemaining: burst?.remainingPercent,
                     burst5hIsShared: isShared,
@@ -255,26 +305,69 @@ public struct QuotaPreferencesData: Codable, Equatable, Sendable {
                     singleText: formatted,
                     statusRemainingPercent: [weekly?.remainingPercent, burst?.remainingPercent].compactMap { $0 }.min() ?? primary.remainingPercent
                 )
-            }
 
-            let text = compactMenuBar
-                ? quotaDisplayMode.formatMenuBarPercent(remainingPercent: primary.remainingPercent)
-                : quotaDisplayMode.format(metric: primary, compact: true, language: language)
-            let isWeekly = primary.windowKind == .weekly7d
-            let percent = quotaDisplayMode.formatMenuBarPercent(remainingPercent: primary.remainingPercent)
-            return ProviderSummaryTokens(
-                provider: snapshot.provider,
-                poolId: pool.id,
-                tag: tag,
-                weekly7dText: isWeekly ? percent : nil,
-                weekly7dRemaining: isWeekly ? primary.remainingPercent : nil,
-                burst5hText: isWeekly ? nil : percent,
-                burst5hRemaining: isWeekly ? nil : primary.remainingPercent,
-                burst5hIsShared: isShared,
-                burst5hDetail: burstDetail,
-                singleText: text,
-                statusRemainingPercent: primary.remainingPercent
-            )
+            case .burstOnly:
+                if let burst {
+                    let baseText = compactMenuBar
+                        ? quotaDisplayMode.formatMenuBarPercent(remainingPercent: burst.remainingPercent)
+                        : quotaDisplayMode.format(metric: burst, compact: true, language: language)
+                    let text = isShared ? "\(baseText)↗" : baseText
+                    let percent = quotaDisplayMode.formatMenuBarPercent(remainingPercent: burst.remainingPercent)
+                    return ProviderSummaryTokens(
+                        provider: snapshot.provider,
+                        poolId: pool.id,
+                        tag: tag,
+                        weekly7dText: nil,
+                        weekly7dRemaining: nil,
+                        weekly7dResetText: nil,
+                        burst5hText: percent,
+                        burst5hRemaining: burst.remainingPercent,
+                        burst5hIsShared: isShared,
+                        burst5hDetail: burstDetail,
+                        singleText: text,
+                        statusRemainingPercent: burst.remainingPercent
+                    )
+                }
+                let fallbackStr = pool.sharingArchitecture == .independentWeeklyOnly ? "∞" : "—"
+                return ProviderSummaryTokens(
+                    provider: snapshot.provider,
+                    poolId: pool.id,
+                    tag: tag,
+                    weekly7dText: nil,
+                    weekly7dRemaining: nil,
+                    weekly7dResetText: nil,
+                    burst5hText: fallbackStr,
+                    burst5hRemaining: nil,
+                    burst5hIsShared: isShared,
+                    burst5hDetail: burstDetail,
+                    singleText: fallbackStr,
+                    statusRemainingPercent: primary.remainingPercent
+                )
+
+            case .weeklyOnly:
+                let isWeekly = primary.windowKind == .weekly7d
+                let activeReset = isWeekly ? weeklyReset : nil
+                let resetSuffix = activeReset.map { " (\($0))" } ?? ""
+                let baseText = compactMenuBar
+                    ? quotaDisplayMode.formatMenuBarPercent(remainingPercent: primary.remainingPercent)
+                    : quotaDisplayMode.format(metric: primary, compact: true, language: language)
+                let text = baseText + resetSuffix
+                let percent = quotaDisplayMode.formatMenuBarPercent(remainingPercent: primary.remainingPercent)
+                return ProviderSummaryTokens(
+                    provider: snapshot.provider,
+                    poolId: pool.id,
+                    tag: tag,
+                    weekly7dText: isWeekly ? percent : nil,
+                    weekly7dRemaining: isWeekly ? primary.remainingPercent : nil,
+                    weekly7dResetText: activeReset,
+                    burst5hText: isWeekly ? nil : percent,
+                    burst5hRemaining: isWeekly ? nil : primary.remainingPercent,
+                    burst5hIsShared: isShared,
+                    burst5hDetail: burstDetail,
+                    singleText: text,
+                    statusRemainingPercent: primary.remainingPercent
+                )
+            }
         }
     }
 
@@ -372,10 +465,16 @@ public final class PreferencesStore: ObservableObject {
         data.menuBarPoolIds(for: provider).contains(poolId)
     }
 
-    public func setMenuBarPool(_ poolId: String, for provider: AIProviderKind, selected: Bool) {
+    public func setMenuBarPool(_ poolId: String, for provider: AIProviderKind, selected: Bool, validPoolIds: [String]? = nil) {
         var ids = data.menuBarPoolIds(for: provider)
+        if let validPoolIds {
+            let filtered = validPoolIds.filter(ids.contains)
+            ids = filtered.isEmpty ? Array(validPoolIds.prefix(1)) : filtered
+        }
         if selected {
-            ids.append(poolId)
+            if !ids.contains(poolId) {
+                ids.append(poolId)
+            }
         } else if ids.count > 1 {
             ids.removeAll { $0 == poolId }
         }

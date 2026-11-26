@@ -139,6 +139,34 @@ struct SettingsPanelView: View {
 
                             Divider()
 
+                            Toggle(
+                                L10n.weeklyResetAlertToggleLabel(lang),
+                                isOn: $preferences.data.showWeeklyResetBelowThreshold
+                            )
+                            .font(.caption)
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+
+                            if preferences.data.showWeeklyResetBelowThreshold {
+                                HStack {
+                                    Text(L10n.weeklyResetThresholdLabel(preferences.data.weeklyResetThresholdPercent, lang))
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(.secondary)
+                                        .monospacedDigit()
+                                    Spacer()
+                                    Stepper(
+                                        "",
+                                        value: $preferences.data.weeklyResetThresholdPercent,
+                                        in: 1...100,
+                                        step: 1
+                                    )
+                                    .labelsHidden()
+                                    .controlSize(.small)
+                                }
+                            }
+
+                            Divider()
+
                             Text(L10n.preferredPoolSectionTitle(lang))
                                 .font(.caption2.weight(.semibold))
                                 .foregroundStyle(.secondary)
@@ -149,8 +177,9 @@ struct SettingsPanelView: View {
 
                             ForEach(AIProviderKind.allCases) { kind in
                                 let pools = ModelCatalog.selectablePools(for: dashboard.snapshot(for: kind))
-                                let selected = preferences.data.menuBarPoolIds(for: kind).filter { id in pools.contains { $0.id == id } }
-                                let selectedIds = selected.isEmpty ? pools.prefix(1).map(\.id) : selected
+                                let validIds = pools.map(\.id)
+                                let selected = preferences.data.menuBarPoolIds(for: kind).filter { validIds.contains($0) }
+                                let selectedIds = selected.isEmpty ? Array(validIds.prefix(1)) : selected
                                 VStack(alignment: .leading, spacing: 3) {
                                     HStack(spacing: 6) {
                                         ProviderBrandLogoView(provider: kind, size: 16)
@@ -161,7 +190,7 @@ struct SettingsPanelView: View {
                                     ForEach(pools) { pool in
                                         Toggle(isOn: Binding(
                                             get: { selectedIds.contains(pool.id) },
-                                            set: { preferences.setMenuBarPool(pool.id, for: kind, selected: $0) }
+                                            set: { preferences.setMenuBarPool(pool.id, for: kind, selected: $0, validPoolIds: validIds) }
                                         )) {
                                             Text(L10n.poolOptionLabel(pool, lang))
                                                 .font(.caption)

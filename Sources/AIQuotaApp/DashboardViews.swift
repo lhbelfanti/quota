@@ -4,6 +4,7 @@ struct ProviderCardView: View {
     let snapshot: ProviderQuotaSnapshot
     let displayMode: QuotaDisplayMode
     let language: AppLanguage
+    let weeklyResetThresholdPercent: Int?
     let isSigningIn: Bool
     let onSignIn: () -> Void
     let onSignOut: () -> Void
@@ -61,7 +62,8 @@ struct ProviderCardView: View {
                                 providerColor: brandColor,
                                 compact: false,
                                 displayMode: displayMode,
-                                language: language
+                                language: language,
+                                weeklyResetThresholdPercent: weeklyResetThresholdPercent
                             )
                         }
                     }
@@ -293,6 +295,9 @@ struct DashboardWindowView: View {
                         snapshot: snap,
                         displayMode: preferences.data.quotaDisplayMode,
                         language: lang,
+                        weeklyResetThresholdPercent: preferences.data.showWeeklyResetBelowThreshold
+                            ? preferences.data.weeklyResetThresholdPercent
+                            : nil,
                         isSigningIn: viewModel.signingInProvider == kind,
                         onSignIn: { viewModel.signIn(kind) },
                         onSignOut: { viewModel.signOut(kind) }

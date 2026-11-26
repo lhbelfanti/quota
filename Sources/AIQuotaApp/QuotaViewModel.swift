@@ -93,7 +93,7 @@ final class QuotaViewModel: ObservableObject {
             return "AI Quota"
         }
 
-        if style == .lowestOnly {
+        if style == .highestOnly {
             let candidates: [(AIProviderKind, String, Double)] = enabled.compactMap { kind in
                 let snap = dashboard.snapshot(for: kind)
                 guard let summary = preferences.formatProviderSummary(snapshot: snap, compactMenuBar: true) else {
@@ -101,10 +101,10 @@ final class QuotaViewModel: ObservableObject {
                 }
                 return (kind, summary.text, summary.statusRemainingPercent)
             }
-            guard let lowest = candidates.min(by: { $0.2 < $1.2 }) else {
+            guard let highest = candidates.max(by: { $0.2 < $1.2 }) else {
                 return "AI Quota"
             }
-            return "\(lowest.0.displayName) \(lowest.1)"
+            return "\(highest.0.displayName) \(highest.1)"
         }
 
         let parts: [String] = enabled.compactMap { kind in
@@ -126,7 +126,7 @@ final class QuotaViewModel: ObservableObject {
                 return "\(prefix) \(formattedPct)"
             case .fullNames:
                 return "\(kind.displayName) \(formattedPct)"
-            case .lowestOnly, .iconOnly:
+            case .highestOnly, .iconOnly:
                 return nil
             }
         }
@@ -134,15 +134,8 @@ final class QuotaViewModel: ObservableObject {
         if parts.isEmpty {
             return "AI Quota"
         }
-        if preferences.summaryWindowMode == .weeklyAndBurst {
-            switch preferences.dualWindowLayoutStyle {
-            case .subscripts:
-                return parts.joined(separator: "  │  ")
-            case .capsulePills:
-                return parts.map { "[ \($0) ]" }.joined(separator: "  ")
-            default:
-                return parts.joined(separator: " · ")
-            }
+        if preferences.summaryWindowMode == .weeklyAndBurst && preferences.dualWindowLayoutStyle == .capsulePills {
+            return parts.map { "[ \($0) ]" }.joined(separator: "  ")
         }
         return parts.joined(separator: " · ")
     }

@@ -110,7 +110,6 @@ struct QuotaTimelineProvider: TimelineProvider {
                     metrics: [
                         sample("agy-gemini", .burst5h, 1),
                         sample("agy-gemini", .weekly7d, 13),
-                        sample("agy-argon", .weekly7d, 44),
                         sample("agy-3p", .burst5h, 0),
                         sample("agy-3p", .weekly7d, 12)
                     ].compactMap { $0 }
@@ -279,9 +278,11 @@ struct AIQuotaWidgetEntryView: View {
                         Text("\(bText) \(burstLabel)")
                             .font(.system(size: 9.5, weight: .bold, design: .rounded).monospacedDigit())
                             .foregroundStyle(bColor)
-                        Text("\(wText) 7d")
+                        Text("\(wText) 7d\(tokens.weekly7dResetText.map { " (\($0))" } ?? "")")
                             .font(.system(size: 8, weight: .medium, design: .rounded).monospacedDigit())
                             .foregroundStyle(wColor.opacity(0.85))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
                     }
                 } else {
                     VStack(alignment: .leading, spacing: 1) {
@@ -297,9 +298,11 @@ struct AIQuotaWidgetEntryView: View {
                             Text(wText)
                                 .font(.system(size: 10, weight: .bold, design: .rounded).monospacedDigit())
                                 .foregroundStyle(wColor.opacity(0.9))
-                            Text("7d")
+                            Text("7d\(tokens.weekly7dResetText.map { " (\($0))" } ?? "")")
                                 .font(.system(size: 8, weight: .medium, design: .rounded))
                                 .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
                         }
                     }
                 }
@@ -309,7 +312,7 @@ struct AIQuotaWidgetEntryView: View {
                     VStack(alignment: .leading, spacing: 1) {
                         Text("\(bText) \(burstLabel)")
                             .foregroundStyle(bColor)
-                        Text("\(wText) 7d")
+                        Text("\(wText) 7d\(tokens.weekly7dResetText.map { " (\($0))" } ?? "")")
                             .foregroundStyle(wColor)
                     }
                     .font(.system(size: 8, weight: .semibold, design: .rounded).monospacedDigit())
@@ -319,12 +322,6 @@ struct AIQuotaWidgetEntryView: View {
                 .padding(.horizontal, 5)
                 .padding(.vertical, 1.5)
                 .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
-            default:
-                Text(tokens.singleText)
-                    .font(.system(size: isSmallWidget ? 9.5 : 10.5, weight: .bold, design: .rounded).monospacedDigit())
-                    .foregroundStyle(mainStatusColor)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.75)
             }
         } else {
             Text(tokens.singleText)
@@ -377,7 +374,10 @@ struct AIQuotaWidgetEntryView: View {
                                     pool: pool,
                                     providerColor: color,
                                     displayMode: entry.preferences.quotaDisplayMode,
-                                    language: lang
+                                    language: lang,
+                                    weeklyResetThresholdPercent: entry.preferences.showWeeklyResetBelowThreshold
+                                        ? entry.preferences.weeklyResetThresholdPercent
+                                        : nil
                                 )
                             }
                         }
@@ -403,6 +403,7 @@ struct WidgetCompactPoolRowView: View {
     let providerColor: Color
     let displayMode: QuotaDisplayMode
     let language: AppLanguage
+    var weeklyResetThresholdPercent: Int? = 10
 
     private var poolAccent: Color {
         QuotaUITheme.poolCategoryAccent(pool.category, baseColor: providerColor)
@@ -462,7 +463,15 @@ struct WidgetCompactPoolRowView: View {
                         Text("7d")
                             .font(.system(size: 8, weight: .medium))
                             .foregroundStyle(.secondary)
+                        if let threshold = weeklyResetThresholdPercent,
+                           weekly.remainingPercent < Double(threshold),
+                           let compactReset = weekly.formattedCompactResetDate() {
+                            Text("(\(compactReset))")
+                                .font(.system(size: 7.5, weight: .medium, design: .rounded))
+                                .foregroundStyle(.secondary)
+                        }
                     }
+                    .lineLimit(1)
                 } else {
                     Text("— 7d")
                         .font(.system(size: 8, weight: .semibold, design: .rounded))

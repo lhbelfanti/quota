@@ -97,11 +97,11 @@ struct MenuBarStatusLabel: View {
         var groups: [[ProviderSummaryTokens]] = prefs.menuBarProviders
             .map { prefs.summaryTokens(for: viewModel.dashboard.snapshot(for: $0), compactMenuBar: true) }
             .filter { !$0.isEmpty }
-        if prefs.menuBarStyle == .lowestOnly {
-            func lowest(_ group: [ProviderSummaryTokens]) -> Double {
-                group.map(\.statusRemainingPercent).min() ?? 100
+        if prefs.menuBarStyle == .highestOnly {
+            func score(_ group: [ProviderSummaryTokens]) -> Double {
+                group.map(\.statusRemainingPercent).min() ?? 0
             }
-            groups = groups.min(by: { lowest($0) < lowest($1) }).map { [$0] } ?? []
+            groups = groups.max(by: { score($0) < score($1) }).map { [$0] } ?? []
         }
         guard !groups.isEmpty else { return nil }
 
@@ -135,7 +135,7 @@ private struct RichMenuBarStatusCanvas: View {
             case .codex: return "X"
             case .gemini: return "G"
             }
-        case .fullNames, .lowestOnly:
+        case .fullNames, .highestOnly:
             return provider.displayName
         case .iconOnly:
             return ""
@@ -162,7 +162,7 @@ private struct RichMenuBarStatusCanvas: View {
                                     Text("\(b) 5h\(item.burst5hIsShared ? "↗" : "")")
                                         .font(.system(size: 8.5, weight: .bold, design: .rounded).monospacedDigit())
                                         .foregroundStyle(item.burst5hRemaining.map { QuotaUITheme.statusColor(remainingPercent: $0) } ?? Color.secondary)
-                                    Text("\(w) 7d")
+                                    Text("\(w) 7d\(item.weekly7dResetText.map { " (\($0))" } ?? "")")
                                         .font(.system(size: 7.5, weight: .medium, design: .rounded).monospacedDigit())
                                         .foregroundStyle(item.weekly7dRemaining.map { QuotaUITheme.statusColor(remainingPercent: $0) } ?? Color.secondary)
                                 }

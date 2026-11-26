@@ -25,7 +25,7 @@ struct PreviewRenderer {
             dualWindowLayoutStyle: .capsulePills,
             menuBarPoolsByProvider: [
                 "claude": ["claude-general", "claude-fable"],
-                "gemini": ["agy-gemini", "agy-argon", "agy-3p"]
+                "gemini": ["agy-gemini", "agy-3p"]
             ],
             language: .en
         )
@@ -122,8 +122,7 @@ struct PreviewRenderer {
             ]),
             ProviderQuotaSnapshot(provider: .gemini, authState: .authenticated, accountLabel: "Google AI Pro", planTier: "AI PRO", metrics: [
                 metric("agy-gemini", .burst5h, 80),
-                metric("agy-gemini", .weekly7d, 90),
-                metric("agy-argon", .weekly7d, 44),
+                metric("agy-gemini", .weekly7d, 92),
                 metric("agy-3p", .burst5h, 0),
                 metric("agy-3p", .weekly7d, 12)
             ])

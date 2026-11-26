@@ -30,7 +30,12 @@ public struct QuotaSummaryPillSegment: View {
                     .foregroundStyle(.secondary)
             }
             if let weekly = tokens.weekly7dText {
-                value(weekly, window: "7d", remaining: tokens.weekly7dRemaining)
+                value(
+                    weekly,
+                    window: "7d",
+                    resetText: tokens.weekly7dResetText,
+                    remaining: tokens.weekly7dRemaining
+                )
             }
         }
         .font(.system(size: fontSize, weight: .semibold, design: .rounded).monospacedDigit())
@@ -38,13 +43,18 @@ public struct QuotaSummaryPillSegment: View {
         .fixedSize(horizontal: true, vertical: false)
     }
 
-    private func value(_ text: String, window: String, remaining: Double?) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 1) {
+    private func value(_ text: String, window: String, resetText: String? = nil, remaining: Double?) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 1.5) {
             Text(text)
                 .foregroundStyle(monochrome ? Color.primary : remaining.map { QuotaUITheme.statusColor(remainingPercent: $0) } ?? Color.secondary)
             Text(window)
                 .font(.system(size: fontSize - 3, weight: .medium))
                 .foregroundStyle(.secondary)
+            if let resetText {
+                Text("(\(resetText))")
+                    .font(.system(size: fontSize - 2.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+            }
         }
     }
 }
@@ -89,19 +99,22 @@ public struct QuotaPoolCardView: View {
     public let compact: Bool
     public let displayMode: QuotaDisplayMode
     public let language: AppLanguage
+    public let weeklyResetThresholdPercent: Int?
 
     public init(
         pool: QuotaPoolGroup,
         providerColor: Color,
         compact: Bool = false,
         displayMode: QuotaDisplayMode = .remaining,
-        language: AppLanguage = .es
+        language: AppLanguage = .es,
+        weeklyResetThresholdPercent: Int? = 10
     ) {
         self.pool = pool
         self.providerColor = providerColor
         self.compact = compact
         self.displayMode = displayMode
         self.language = language
+        self.weeklyResetThresholdPercent = weeklyResetThresholdPercent
     }
 
     private var poolAccent: Color {
@@ -153,7 +166,8 @@ public struct QuotaPoolCardView: View {
                         .font(.system(size: compact ? 8.5 : 9.5, weight: .medium))
                         .foregroundStyle(.secondary)
                         .padding(.leading, compact ? 12 : 13)
-                        .lineLimit(2)
+                        .lineLimit(3)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
 
                 if let sharingNote, !sharingNote.isEmpty {
@@ -172,13 +186,19 @@ public struct QuotaPoolCardView: View {
             }
 
             if let weekly = pool.weekly7dMetric {
+                let thresholdResetText: String? = {
+                    guard let threshold = weeklyResetThresholdPercent,
+                          weekly.remainingPercent < Double(threshold) else { return nil }
+                    return weekly.formattedCompactResetDate()
+                }()
                 PrimaryWeeklyRulerView(
                     metric: weekly,
                     badgeLabel: weeklyBadgeLabel(for: weekly),
                     accentColor: poolAccent,
                     compact: compact,
                     displayMode: displayMode,
-                    language: language
+                    language: language,
+                    compactResetDate: thresholdResetText
                 )
             } else {
                 QuotaWindowStatusRow(window: "7d", message: L10n.unavailableWindow(language), compact: compact)
@@ -337,6 +357,7 @@ struct PrimaryWeeklyRulerView: View {
     let compact: Bool
     let displayMode: QuotaDisplayMode
     let language: AppLanguage
+    var compactResetDate: String? = nil
 
     var body: some View {
         let statusColor = QuotaUITheme.statusColor(remainingPercent: metric.remainingPercent)
@@ -360,9 +381,18 @@ struct PrimaryWeeklyRulerView: View {
 
                 Spacer(minLength: 4)
 
-                Text(displayMode.format(metric: metric, compact: compact, language: language))
-                    .font(.system(size: compact ? 10.5 : 12, weight: .heavy, design: .rounded).monospacedDigit())
-                    .foregroundStyle(statusColor)
+                HStack(alignment: .firstTextBaseline, spacing: 3) {
+                    Text(displayMode.format(metric: metric, compact: compact, language: language))
+                        .font(.system(size: compact ? 10.5 : 12, weight: .heavy, design: .rounded).monospacedDigit())
+                        .foregroundStyle(statusColor)
+                    if let compactResetDate {
+                        Text("(\(compactResetDate))")
+                            .font(.system(size: compact ? 8.5 : 9.5, weight: .semibold, design: .rounded))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
             }
 
             WeeklyQuintileRulerTrack(
