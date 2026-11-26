@@ -285,45 +285,44 @@ public struct GeminiProviderClient: Sendable {
         100.0 - min(max(fraction * 100.0, 0.0), 100.0)
     }
 
-    private static func quotaEntry(
-        for pool: PoolDefinition,
-        in models: [String: FetchAvailableModelsResponse.ModelEntry]
-    ) -> FetchAvailableModelsResponse.ModelEntry? {
-        pool.apiModelKeys.compactMap { models[$0] }.first { $0.quotaInfo?.remainingFraction != nil }
-    }
-
     public static func parseAntigravityMetrics(
         summary: RetrieveUserQuotaSummaryResponse?,
         modelsResponse: FetchAvailableModelsResponse
     ) -> [QuotaMetric] {
-        let pools = ModelCatalog.pools(for: .gemini)
-        guard let core = pools.first(where: { $0.category == .core }) else { return [] }
+        guard let groups = summary?.groups, !groups.isEmpty else {
+            return parseAvailableModelsMetrics(from: modelsResponse)
+        }
 
-        var byPool: [String: [QuotaMetric]] = [:]
-        var otherMetrics: [QuotaMetric] = []
+        let models = modelsResponse.models ?? [:]
+        var usedPoolIds: Set<String> = []
+        var groupedMetrics: [(category: QuotaPoolCategory, metrics: [QuotaMetric])] = []
 
-        for group in summary?.groups ?? [] {
-            for bucket in group.buckets ?? [] {
+        for group in groups {
+            let validBuckets = (group.buckets ?? []).filter { $0.remainingFraction != nil }
+            guard !validBuckets.isEmpty else { continue }
+
+            let pool = dynamicPoolDefinition(
+                for: group,
+                buckets: validBuckets,
+                models: models,
+                usedPoolIds: &usedPoolIds
+            )
+
+            var poolMetrics: [QuotaMetric] = []
+            var otherMetrics: [QuotaMetric] = []
+
+            for bucket in validBuckets {
                 guard let fraction = bucket.remainingFraction else { continue }
                 let usedPct = usedPercent(fromRemainingFraction: fraction)
                 let resetDate = parseISO8601(bucket.resetTime)
                 let bId = bucket.bucketId ?? ""
-                let pool = pools.first {
-                    $0.category != .core && ($0.matches(group.displayName ?? "") || $0.matches(bId))
-                } ?? core
 
-                let window: QuotaWindowKind?
-                switch bucket.window?.lowercased() {
-                case "5h": window = .burst5h
-                case "weekly": window = .weekly7d
-                // Los pools exclusivos (Argon) solo tienen cuota semanal aunque la API no informe la ventana.
-                default: window = pool.category == .dedicated ? .weekly7d : nil
-                }
-
+                let window = inferredWindowKind(for: bucket, category: pool.category)
                 if let window {
-                    byPool[pool.id, default: []].append(
+                    let windowKey = window == .burst5h ? "5h" : "weekly"
+                    poolMetrics.append(
                         pool.metric(
-                            id: "\(pool.id)-\(window == .burst5h ? "5h" : "weekly")",
+                            id: "\(pool.id)-\(windowKey)",
                             window: window,
                             usedPercent: usedPct,
                             resetsAt: resetDate,
@@ -337,102 +336,391 @@ public struct GeminiProviderClient: Sendable {
                             label: bucket.displayName ?? group.displayName ?? bId,
                             usedPercent: usedPct,
                             resetsAt: resetDate,
-                            detail: bucket.description ?? group.description
+                            detail: bucket.description ?? group.description,
+                            poolId: pool.id,
+                            poolTitle: L10n.poolCategoryTitle(pool.category, .es),
+                            poolSubtitle: pool.subtitle,
+                            poolCategory: pool.category,
+                            windowKind: .custom,
+                            menuBarTag: pool.menuBarTag
                         )
                     )
                 }
             }
+
+            let ordered = poolMetrics.sorted { $0.windowKind == .burst5h && $1.windowKind != .burst5h } + otherMetrics
+            if !ordered.isEmpty {
+                groupedMetrics.append((pool.category, ordered))
+            }
         }
 
-        if byPool.isEmpty && otherMetrics.isEmpty {
+        if groupedMetrics.isEmpty {
             return parseAvailableModelsMetrics(from: modelsResponse)
         }
 
-        // Si un pool exclusivo no vino en el resumen, se toma de fetchAvailableModels.
-        for pool in pools where pool.category == .dedicated && byPool[pool.id] == nil {
-            guard let entry = quotaEntry(for: pool, in: modelsResponse.models ?? [:]),
-                  let fraction = entry.quotaInfo?.remainingFraction else { continue }
-            byPool[pool.id] = [
-                pool.metric(
-                    id: "\(pool.id)-weekly",
-                    window: .weekly7d,
-                    usedPercent: usedPercent(fromRemainingFraction: fraction),
-                    resetsAt: parseISO8601(entry.quotaInfo?.resetTime)
-                )
-            ]
-        }
-
-        // Orden estable sin depender de la API: por pool según el catálogo y, dentro de cada uno, 5h antes que 7d.
-        return pools.flatMap { pool in
-            (byPool[pool.id] ?? []).sorted { $0.windowKind == .burst5h && $1.windowKind != .burst5h }
-        } + otherMetrics
+        // Orden estable: Pool General (.core) -> Pools Exclusivos (.dedicated) -> Partners (.partner)
+        return groupedMetrics
+            .enumerated()
+            .sorted { lhs, rhs in
+                if lhs.element.category.sortOrder != rhs.element.category.sortOrder {
+                    return lhs.element.category.sortOrder < rhs.element.category.sortOrder
+                }
+                return lhs.offset < rhs.offset
+            }
+            .flatMap(\.element.metrics)
     }
 
     public static func parseAvailableModelsMetrics(from response: FetchAvailableModelsResponse) -> [QuotaMetric] {
         guard let models = response.models, !models.isEmpty else { return [] }
 
-        let pools = ModelCatalog.pools(for: .gemini)
-        let nonCore = pools.filter { $0.category != .core }
-        var metrics: [QuotaMetric] = []
-        var seenFractionsAndReset: Set<String> = []
-
-        func signature(_ entry: FetchAvailableModelsResponse.ModelEntry, _ fraction: Double) -> String {
-            String(format: "%.3f-%@", fraction, entry.quotaInfo?.resetTime ?? "")
+        struct ModelBucketEntry {
+            let key: String
+            let displayName: String
+            let fraction: Double
+            let resetTime: String?
+            let isPartner: Bool
         }
 
-        // Reservar la firma de los pools exclusivos para que no se deduplique dentro del Pool General
-        for pool in nonCore where pool.category == .dedicated {
-            if let entry = quotaEntry(for: pool, in: models), let fraction = entry.quotaInfo?.remainingFraction {
-                seenFractionsAndReset.insert(signature(entry, fraction))
+        var entries: [ModelBucketEntry] = []
+        for (key, entry) in models.sorted(by: { $0.key < $1.key }) {
+            guard let fraction = entry.quotaInfo?.remainingFraction else { continue }
+            let isPartner = isPartnerModel(key: key, entry: entry)
+            let isGoogle = entry.modelProvider == "MODEL_PROVIDER_GOOGLE" || key.hasPrefix("gemini-")
+            guard isPartner || isGoogle else { continue }
+            // Ignorar entradas internas sin nombre ni reset (ej. tab_flash_lite_preview)
+            if entry.displayName == nil && entry.quotaInfo?.resetTime == nil {
+                continue
             }
-        }
-
-        if let core = pools.first(where: { $0.category == .core }) {
-            for key in core.apiModelKeys {
-                guard let entry = models[key],
-                      let fraction = entry.quotaInfo?.remainingFraction,
-                      seenFractionsAndReset.insert(signature(entry, fraction)).inserted else { continue }
-                metrics.append(
-                    core.metric(
-                        id: "agy-\(key)",
-                        window: .burst5h,
-                        usedPercent: usedPercent(fromRemainingFraction: fraction),
-                        resetsAt: parseISO8601(entry.quotaInfo?.resetTime)
-                    )
-                )
-            }
-        }
-
-        // Otros modelos Gemini con un bucket de cuota distinto
-        for (key, entry) in models.sorted(by: { $0.key < $1.key })
-        where key.hasPrefix("gemini-") && !nonCore.contains(where: { $0.matches(key) }) {
-            guard let displayName = entry.displayName,
-                  let fraction = entry.quotaInfo?.remainingFraction,
-                  seenFractionsAndReset.insert(signature(entry, fraction)).inserted else { continue }
-            metrics.append(
-                QuotaMetric(
-                    id: "agy-\(key)",
-                    label: displayName,
-                    usedPercent: usedPercent(fromRemainingFraction: fraction),
-                    resetsAt: parseISO8601(entry.quotaInfo?.resetTime)
+            let cleanName = cleanModelDisplayName(entry.displayName ?? formatModelName(key))
+            entries.append(
+                ModelBucketEntry(
+                    key: key,
+                    displayName: cleanName,
+                    fraction: fraction,
+                    resetTime: entry.quotaInfo?.resetTime,
+                    isPartner: isPartner
                 )
             )
         }
 
-        for pool in nonCore {
-            guard let entry = quotaEntry(for: pool, in: models),
-                  let fraction = entry.quotaInfo?.remainingFraction else { continue }
+        guard !entries.isEmpty else { return [] }
+
+        struct SignatureKey: Hashable {
+            let isPartner: Bool
+            let fractionKey: String
+            let resetTime: String
+        }
+
+        var groupOrder: [SignatureKey] = []
+        var grouped: [SignatureKey: [ModelBucketEntry]] = [:]
+        for item in entries {
+            let sig = SignatureKey(
+                isPartner: item.isPartner,
+                fractionKey: String(format: "%.4f", item.fraction),
+                resetTime: item.resetTime ?? ""
+            )
+            if grouped[sig] == nil {
+                groupOrder.append(sig)
+                grouped[sig] = []
+            }
+            grouped[sig]?.append(item)
+        }
+
+        // Identificar el grupo Google más numeroso (o con modelos core) como Pool General (.core)
+        let googleGroups = groupOrder.filter { !$0.isPartner }
+        let coreSignature = googleGroups.max { lhs, rhs in
+            let lCount = grouped[lhs]?.count ?? 0
+            let rCount = grouped[rhs]?.count ?? 0
+            if lCount != rCount { return lCount < rCount }
+            return lhs.fractionKey < rhs.fractionKey
+        }
+
+        var metrics: [QuotaMetric] = []
+        var usedPoolIds: Set<String> = []
+
+        for sig in groupOrder {
+            guard let items = grouped[sig], let first = items.first else { continue }
+            let uniqueNames = deduplicatedStrings(items.map(\.displayName))
+            let resetDate = parseISO8601(first.resetTime)
+            let usedPct = usedPercent(fromRemainingFraction: first.fraction)
+
+            let category: QuotaPoolCategory
+            let poolId: String
+            let shortName: String
+            let menuBarTag: String?
+
+            if sig.isPartner {
+                category = .partner
+                poolId = uniquePoolId("agy-3p", used: &usedPoolIds)
+                shortName = conciseShortName(models: uniqueNames, fallback: "Claude · GPT")
+                menuBarTag = "3P"
+            } else if sig == coreSignature {
+                category = .core
+                poolId = uniquePoolId("agy-gemini", used: &usedPoolIds)
+                shortName = conciseShortName(models: uniqueNames, fallback: "Gemini")
+                menuBarTag = nil
+            } else {
+                category = .dedicated
+                let baseName = uniqueNames.first ?? first.key
+                let baseId = baseName.lowercased().contains("argon") ? "agy-argon" : "agy-\(slugify(baseName))"
+                poolId = uniquePoolId(baseId, used: &usedPoolIds)
+                shortName = conciseShortName(models: uniqueNames, fallback: baseName)
+                menuBarTag = makeMenuBarTag(from: baseName)
+            }
+
+            let window: QuotaWindowKind = (category == .dedicated && isWeeklyResetHorizon(resetDate)) ? .weekly7d : .burst5h
+            let pool = PoolDefinition(
+                id: poolId,
+                provider: .gemini,
+                category: category,
+                shortName: shortName,
+                models: uniqueNames,
+                sharingArchitecture: window == .weekly7d && category == .dedicated ? .independentWeeklyOnly : .standardDual,
+                menuBarTag: menuBarTag
+            )
+
             metrics.append(
                 pool.metric(
-                    id: "\(pool.id)-pool",
-                    window: pool.category == .dedicated ? .weekly7d : .burst5h,
-                    usedPercent: usedPercent(fromRemainingFraction: fraction),
-                    resetsAt: parseISO8601(entry.quotaInfo?.resetTime)
+                    id: "\(pool.id)-\(window == .weekly7d ? "weekly" : "5h")",
+                    window: window,
+                    usedPercent: usedPct,
+                    resetsAt: resetDate
                 )
             )
         }
 
-        return metrics
+        return metrics.sorted { $0.poolCategory.sortOrder < $1.poolCategory.sortOrder }
+    }
+
+    private static func dynamicPoolDefinition(
+        for group: RetrieveUserQuotaSummaryResponse.QuotaGroup,
+        buckets: [RetrieveUserQuotaSummaryResponse.QuotaGroup.SummaryBucket],
+        models: [String: FetchAvailableModelsResponse.ModelEntry],
+        usedPoolIds: inout Set<String>
+    ) -> PoolDefinition {
+        let bucketIds = buckets.compactMap { $0.bucketId?.lowercased() }
+        let groupTitle = (group.displayName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let combinedText = ([groupTitle, group.description ?? ""] + bucketIds)
+            .joined(separator: " ")
+            .lowercased()
+
+        let isPartner = bucketIds.contains { $0.hasPrefix("3p") }
+            || combinedText.contains("claude")
+            || combinedText.contains("gpt")
+            || combinedText.contains("openai")
+            || combinedText.contains("anthropic")
+            || combinedText.contains("partner")
+
+        let isCore = !isPartner && (
+            bucketIds.contains { $0 == "gemini-weekly" || $0 == "gemini-5h" }
+                || groupTitle.lowercased() == "gemini models"
+                || groupTitle.lowercased() == "gemini"
+        )
+
+        let category: QuotaPoolCategory
+        let basePoolId: String
+        let defaultTag: String?
+
+        if isPartner {
+            category = .partner
+            basePoolId = "agy-3p"
+            defaultTag = "3P"
+        } else if isCore {
+            category = .core
+            basePoolId = "agy-gemini"
+            defaultTag = nil
+        } else {
+            category = .dedicated
+            if combinedText.contains("argon") {
+                basePoolId = "agy-argon"
+                defaultTag = "Ar"
+            } else {
+                let rawSlug = slugify(groupTitle.isEmpty ? (bucketIds.first ?? "dedicated") : groupTitle)
+                basePoolId = "agy-\(rawSlug)"
+                defaultTag = makeMenuBarTag(from: groupTitle.isEmpty ? (bucketIds.first ?? "EX") : groupTitle)
+            }
+        }
+
+        let poolId = uniquePoolId(basePoolId, used: &usedPoolIds)
+        var parsedModels = extractModels(fromDescription: group.description)
+        if parsedModels.isEmpty {
+            parsedModels = fallbackModelsFromAvailableModels(
+                models,
+                isPartner: isPartner,
+                groupTitle: groupTitle
+            )
+        }
+        if parsedModels.isEmpty && !groupTitle.isEmpty {
+            parsedModels = [groupTitle]
+        }
+
+        let hasBurst = buckets.contains { inferredWindowKind(for: $0, category: category) == .burst5h }
+        let hasWeekly = buckets.contains { inferredWindowKind(for: $0, category: category) == .weekly7d }
+        let sharingArchitecture: PoolSharingArchitecture = (!hasBurst && hasWeekly && category == .dedicated)
+            ? .independentWeeklyOnly
+            : .standardDual
+
+        let shortName = conciseShortName(
+            models: parsedModels,
+            fallback: groupTitle.isEmpty ? poolId : groupTitle
+        )
+
+        return PoolDefinition(
+            id: poolId,
+            provider: .gemini,
+            category: category,
+            shortName: shortName,
+            models: parsedModels,
+            sharingArchitecture: sharingArchitecture,
+            menuBarTag: defaultTag
+        )
+    }
+
+    private static func inferredWindowKind(
+        for bucket: RetrieveUserQuotaSummaryResponse.QuotaGroup.SummaryBucket,
+        category: QuotaPoolCategory
+    ) -> QuotaWindowKind? {
+        switch bucket.window?.lowercased() {
+        case "5h":
+            return .burst5h
+        case "weekly":
+            return .weekly7d
+        default:
+            let text = [bucket.bucketId, bucket.displayName]
+                .compactMap { $0?.lowercased() }
+                .joined(separator: " ")
+            if text.contains("5h") || text.contains("five hour") {
+                return .burst5h
+            }
+            if text.contains("weekly") || text.contains("7d") {
+                return .weekly7d
+            }
+            return category == .dedicated ? .weekly7d : nil
+        }
+    }
+
+    private static func extractModels(fromDescription description: String?) -> [String] {
+        guard let description, !description.isEmpty else { return [] }
+        let prefix = "models within this group:"
+        guard let range = description.range(of: prefix, options: .caseInsensitive) else { return [] }
+        var listPart = String(description[range.upperBound...])
+        if let sentenceEnd = listPart.range(of: #"\.\s+|\n"#, options: .regularExpression) {
+            listPart = String(listPart[..<sentenceEnd.lowerBound])
+        }
+        listPart = listPart.trimmingCharacters(in: .whitespacesAndNewlines)
+        if listPart.hasSuffix(".") {
+            listPart = String(listPart.dropLast())
+        }
+        let items = listPart
+            .split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        return deduplicatedStrings(items)
+    }
+
+    private static func fallbackModelsFromAvailableModels(
+        _ models: [String: FetchAvailableModelsResponse.ModelEntry],
+        isPartner: Bool,
+        groupTitle: String
+    ) -> [String] {
+        let filtered = models
+            .sorted { $0.key < $1.key }
+            .compactMap { key, entry -> String? in
+                guard entry.quotaInfo?.remainingFraction != nil else { return nil }
+                let partner = isPartnerModel(key: key, entry: entry)
+                guard partner == isPartner else { return nil }
+                guard let displayName = entry.displayName, !displayName.isEmpty else { return nil }
+                return cleanModelDisplayName(displayName)
+            }
+        let unique = deduplicatedStrings(filtered)
+        let lowerTitle = groupTitle.lowercased()
+        let isGenericGroupTitle = lowerTitle.isEmpty
+            || lowerTitle == "gemini models"
+            || lowerTitle == "gemini"
+            || lowerTitle.contains("claude and gpt")
+        if isGenericGroupTitle {
+            return unique
+        }
+        return unique.filter { lowerTitle.contains($0.lowercased()) || $0.lowercased().contains(lowerTitle) }
+    }
+
+    private static func isPartnerModel(key: String, entry: FetchAvailableModelsResponse.ModelEntry) -> Bool {
+        let lowerKey = key.lowercased()
+        if lowerKey.hasPrefix("claude-") || lowerKey.hasPrefix("gpt-") {
+            return true
+        }
+        if let provider = entry.modelProvider, provider != "MODEL_PROVIDER_GOOGLE" {
+            return true
+        }
+        return false
+    }
+
+    private static func cleanModelDisplayName(_ raw: String) -> String {
+        var cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        for suffix in [" (Low)", " (Medium)", " (High)", " (XHigh)"] {
+            if cleaned.hasSuffix(suffix) {
+                cleaned = String(cleaned.dropLast(suffix.count))
+            }
+        }
+        return cleaned
+    }
+
+    private static func conciseShortName(models: [String], fallback: String) -> String {
+        guard !models.isEmpty else { return fallback }
+        if models.count <= 3 {
+            return models.joined(separator: " · ")
+        }
+        // Para grupos con muchos modelos (ej. Gemini Models), mostrar los principales sin saturar la opción de Settings.
+        let primary = models.filter { !$0.lowercased().hasPrefix("orchestrator") }
+        let selected = primary.isEmpty ? models : primary
+        if selected.count <= 3 {
+            return selected.joined(separator: " · ")
+        }
+        return selected.prefix(3).joined(separator: " · ") + " +\(selected.count - 3)"
+    }
+
+    private static func deduplicatedStrings(_ items: [String]) -> [String] {
+        var seen: Set<String> = []
+        return items.filter { seen.insert($0).inserted }
+    }
+
+    private static func uniquePoolId(_ base: String, used: inout Set<String>) -> String {
+        if used.insert(base).inserted {
+            return base
+        }
+        var suffix = 2
+        while !used.insert("\(base)-\(suffix)").inserted {
+            suffix += 1
+        }
+        return "\(base)-\(suffix)"
+    }
+
+    private static func slugify(_ raw: String) -> String {
+        let lower = raw.lowercased()
+        let allowed = lower.map { ch -> Character in
+            (ch.isLetter || ch.isNumber) ? ch : "-"
+        }
+        let collapsed = String(allowed)
+            .split(separator: "-")
+            .joined(separator: "-")
+        return collapsed.isEmpty ? "pool" : collapsed
+    }
+
+    private static func makeMenuBarTag(from title: String) -> String {
+        let ignore: Set<String> = ["gemini", "models", "pool", "claude", "and", "gpt", "4", "3", "5"]
+        let words = title
+            .split { !$0.isLetter && !$0.isNumber }
+            .map(String.init)
+            .filter { !ignore.contains($0.lowercased()) }
+        let target = words.first ?? title.split { !$0.isLetter && !$0.isNumber }.map(String.init).first ?? "EX"
+        let prefix = String(target.prefix(2))
+        guard let first = prefix.first else { return "EX" }
+        return String(first).uppercased() + prefix.dropFirst().lowercased()
+    }
+
+    private static func isWeeklyResetHorizon(_ date: Date?) -> Bool {
+        guard let date else { return false }
+        return date.timeIntervalSinceNow > 12 * 3600
     }
 
     public static func parseMetrics(from quota: RetrieveUserQuotaResponse) -> [QuotaMetric] {
