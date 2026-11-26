@@ -269,12 +269,11 @@ enum QuotaCoreTestRunner {
             let agyDecoded = try JSONDecoder().decode(GeminiProviderClient.FetchAvailableModelsResponse.self, from: agyModelsJson)
             let agyMetrics = GeminiProviderClient.parseAntigravityMetrics(summary: summaryDecoded, modelsResponse: agyDecoded)
             precondition(agyMetrics.count == 5, "Expected 5 AGY pool metrics (Gemini 5h/7d + Argon 7d + Claude/GPT-OSS 5h/7d)")
-            precondition(agyMetrics[0].label.contains("Hydrogen"), "Expected Hydrogen in first (Pool General) 5h label")
             precondition(abs(agyMetrics[0].remainingPercent - 84.0) < 0.01, "Expected 84% remaining on Gemini 5h")
             precondition(abs(agyMetrics[1].remainingPercent - 60.0) < 0.01, "Expected 60% remaining on Gemini 7d")
-            precondition(agyMetrics[2].label.contains("Argon"), "Expected Argon in second (Pool Exclusivo) label")
+            precondition(agyMetrics[2].poolId == "agy-argon" && (agyMetrics[2].poolSubtitle ?? "").contains("Argon"), "Expected Argon in second (Pool Exclusivo)")
             precondition(abs(agyMetrics[2].remainingPercent - 49.7) < 0.01, "Expected 49.7% remaining on Argon 7d")
-            precondition(agyMetrics[3].label.contains("GPT-OSS"), "Expected Claude & GPT-OSS in third (Pool de Partners) 5h label")
+            precondition(agyMetrics[3].poolId == "agy-3p", "Expected Claude & GPT-OSS in third (Pool de Partners) 5h")
             precondition(abs(agyMetrics[3].remainingPercent - 95.0) < 0.01, "Expected 95% remaining on 3P 5h")
             precondition(abs(agyMetrics[4].remainingPercent - 100.0) < 0.01, "Expected 100% remaining on 3P 7d")
 
@@ -285,12 +284,82 @@ enum QuotaCoreTestRunner {
             precondition(agyPools[1].id == "agy-argon" && agyPools[1].category == .dedicated && agyPools[1].title == "Pool Exclusivo" && agyPools[1].sharingArchitecture == .independentWeeklyOnly, "Expected Pool Exclusivo (.dedicated) second with independentWeeklyOnly")
             precondition(agyPools[2].id == "agy-3p" && agyPools[2].category == .partner && agyPools[2].title == "Pool de Partners", "Expected Pool de Partners (.partner) third")
 
+            // Test programmatic adaptation when Carbon & Argon are merged into the core Gemini group
+            let mergedSummaryJson = """
+            {
+              "groups": [
+                {
+                  "buckets": [
+                    {"bucketId": "gemini-weekly", "window": "weekly", "resetTime": "2026-12-01T01:59:40Z", "remainingFraction": 0.72},
+                    {"bucketId": "gemini-5h", "window": "5h", "resetTime": "2026-11-26T07:57:33Z", "remainingFraction": 0.95}
+                  ],
+                  "displayName": "Gemini Models",
+                  "description": "Models within this group: Gemini 4 Neon, Gemini 4 Carbon, Gemini 4 Argon, Gemini 4 Hydrogen, Orchestrator (Carbon), Gemini 3.8 Flash"
+                },
+                {
+                  "buckets": [
+                    {"bucketId": "3p-weekly", "window": "weekly", "remainingFraction": 1.0},
+                    {"bucketId": "3p-5h", "window": "5h", "remainingFraction": 1.0}
+                  ],
+                  "displayName": "Claude and GPT models",
+                  "description": "Models within this group: Claude Opus 5.5, Claude Sonnet 5.5, GPT-OSS 120B"
+                }
+              ]
+            }
+            """.data(using: .utf8)!
+            let mergedModelsJson = """
+            {
+              "models": {
+                "gemini-4-carbon-high": {"displayName": "Gemini 4 Carbon (High)", "quotaInfo": {"remainingFraction": 0.95, "resetTime": "2026-11-26T07:57:33Z"}, "modelProvider": "MODEL_PROVIDER_GOOGLE"},
+                "gemini-4-argon-medium": {"displayName": "Gemini 4 Argon (Medium)", "quotaInfo": {"remainingFraction": 0.95, "resetTime": "2026-11-26T07:57:33Z"}, "modelProvider": "MODEL_PROVIDER_GOOGLE"},
+                "gemini-4-hydrogen-high": {"displayName": "Gemini 4 Hydrogen (High)", "quotaInfo": {"remainingFraction": 0.95, "resetTime": "2026-11-26T07:57:33Z"}, "modelProvider": "MODEL_PROVIDER_GOOGLE"},
+                "claude-sonnet-5-5-high": {"displayName": "Claude Sonnet 5.5 (High)", "quotaInfo": {"remainingFraction": 1.0, "resetTime": "2026-11-26T08:30:12Z"}, "modelProvider": "MODEL_PROVIDER_ANTHROPIC"}
+              }
+            }
+            """.data(using: .utf8)!
+            let mergedSummary = try JSONDecoder().decode(GeminiProviderClient.RetrieveUserQuotaSummaryResponse.self, from: mergedSummaryJson)
+            let mergedModels = try JSONDecoder().decode(GeminiProviderClient.FetchAvailableModelsResponse.self, from: mergedModelsJson)
+            let mergedMetrics = GeminiProviderClient.parseAntigravityMetrics(summary: mergedSummary, modelsResponse: mergedModels)
+            let mergedSnap = ProviderQuotaSnapshot(provider: .gemini, authState: .authenticated, metrics: mergedMetrics)
+            precondition(mergedSnap.pools.map(\.id) == ["agy-gemini", "agy-3p"], "Expected no phantom Argon pool when Argon is merged into Gemini Models")
+            precondition((mergedSnap.pools[0].subtitle ?? "").contains("Gemini 4 Carbon"), "Expected dynamic subtitle to include Gemini 4 Carbon")
+            precondition((mergedSnap.pools[0].subtitle ?? "").contains("Gemini 4 Argon"), "Expected dynamic subtitle to include Gemini 4 Argon")
+            precondition((mergedSnap.pools[0].subtitle ?? "").contains("Gemini 3.8 Flash"), "Expected decimal version numbers like 3.8 not to be truncated")
+            precondition((mergedSnap.pools[1].subtitle ?? "").contains("Claude Opus 5.5") && (mergedSnap.pools[1].subtitle ?? "").contains("GPT-OSS 120B"), "Expected full partner model list without decimal truncation")
+            precondition(ModelCatalog.selectablePools(for: mergedSnap).map(\.id) == ["agy-gemini", "agy-3p"], "Expected selectable pools to reflect reported Gemini groups")
+
+            // Fallback without summary groups must also avoid fabricating a phantom Argon pool
+            let fallbackMetrics = GeminiProviderClient.parseAvailableModelsMetrics(from: mergedModels)
+            let fallbackSnap = ProviderQuotaSnapshot(provider: .gemini, authState: .authenticated, metrics: fallbackMetrics)
+            precondition(fallbackSnap.pools.map(\.id) == ["agy-gemini", "agy-3p"], "Expected fallback parser to group shared Google models into one pool")
+
+            // Future dedicated group should be detected automatically without catalog edits
+            let futureSummaryJson = """
+            {
+              "groups": [
+                {"buckets": [{"bucketId": "gemini-5h", "window": "5h", "remainingFraction": 0.9}, {"bucketId": "gemini-weekly", "window": "weekly", "remainingFraction": 0.8}], "displayName": "Gemini Models"},
+                {"buckets": [{"bucketId": "gemini-nova-weekly", "window": "weekly", "remainingFraction": 0.4}], "displayName": "Gemini 5 Nova", "description": "Models within this group: Gemini 5 Nova"}
+              ]
+            }
+            """.data(using: .utf8)!
+            let futureSummary = try JSONDecoder().decode(GeminiProviderClient.RetrieveUserQuotaSummaryResponse.self, from: futureSummaryJson)
+            let futureSnap = ProviderQuotaSnapshot(provider: .gemini, authState: .authenticated, metrics: GeminiProviderClient.parseAntigravityMetrics(summary: futureSummary, modelsResponse: mergedModels))
+            precondition(futureSnap.pools.map(\.id) == ["agy-gemini", "agy-gemini-5-nova"], "Expected new dedicated group to be detected programmatically")
+            precondition(futureSnap.pools[1].category == .dedicated && futureSnap.pools[1].sharingArchitecture == .independentWeeklyOnly, "Expected new weekly-only dedicated pool architecture")
+
             // Test QuotaDisplayMode & SummaryWindowMode formatting
             let m = agyMetrics[0]
             precondition(QuotaDisplayMode.remaining.format(metric: m, language: .es) == "84% disp.", "Expected 84% disp.")
             precondition(QuotaDisplayMode.used.format(metric: m, language: .es) == "16% usado", "Expected 16% usado")
             precondition(QuotaDisplayMode.both.format(metric: m, language: .es) == "84% disp. · 16% usado", "Expected 84% disp. · 16% usado")
             precondition(QuotaDisplayMode.both.formatMenuBarPercent(remainingPercent: 84) == "84% (16%u)", "Expected 84% (16%u) in menu bar for .both")
+
+            precondition(DualWindowLayoutStyle.allCases == [.capsulePills, .stackedTwoLines], "Expected only capsulePills first and stackedTwoLines second")
+            for lang in AppLanguage.allCases {
+                let firstTitle = DualWindowLayoutStyle.capsulePills.localizedTitle(lang)
+                let secondTitle = DualWindowLayoutStyle.stackedTwoLines.localizedTitle(lang)
+                precondition(!firstTitle.hasPrefix("3.") && !secondTitle.hasPrefix("1."), "Expected no option numbers in DualWindowLayoutStyle titles")
+            }
 
             func summary(_ prefs: QuotaPreferencesData, _ snap: ProviderQuotaSnapshot) -> String? {
                 prefs.formatProviderSummary(snapshot: snap, compactMenuBar: true)?.text
@@ -300,12 +369,26 @@ enum QuotaCoreTestRunner {
             }
             precondition(agyPools[0].primaryMetric?.windowKind == .weekly7d, "Expected 7d to be the primary metric of a dual pool")
             precondition(summary(QuotaPreferencesData(), agySnap) == "60%", "Expected the 7d quota (60%) by default")
+            precondition(summary(QuotaPreferencesData(summaryWindowMode: .burstOnly), agySnap) == "84%", "Expected 5h quota (84%) in burstOnly mode")
+            precondition(summary(QuotaPreferencesData(summaryWindowMode: .burstOnly, menuBarPoolsByProvider: ["gemini": ["agy-argon"]]), agySnap) == "∞", "Expected unlimited symbol for weekly-only pool in burstOnly mode")
             precondition(summary(dual(.stackedTwoLines), agySnap) == "84% 5h · 60% 7d", "Expected 5h first for stacked mode")
-            precondition(summary(dual(.inlineDot), agySnap) == "84% 5h · 60% 7d", "Expected 5h first for inlineDot mode")
-            precondition(summary(dual(.parentheses5h), agySnap) == "84% (60% 7d)", "Expected 7d in parentheses")
-            precondition(summary(dual(.subscripts), agySnap) == "84%₅ₕ 60%₇𝒹", "Expected 5h first for subscripts mode")
             precondition(summary(dual(.capsulePills), agySnap) == "84% 5h · 60% 7d", "Expected 5h first for capsulePills mode")
-            precondition(summary(dual(.inlineDot, pools: ["gemini": ["agy-3p"]]), agySnap) == "95% 5h · 100% 7d", "Expected Pool de Partners when selected for Gemini")
+            precondition(summary(dual(.capsulePills, pools: ["gemini": ["agy-3p"]]), agySnap) == "95% 5h · 100% 7d", "Expected Pool de Partners when selected for Gemini")
+
+            // Weekly reset date threshold (< 10% by default, configurable)
+            let resetDate = Date(timeIntervalSince1970: 1795700040)
+            let lowWeeklyMetric = ModelCatalog.pool(id: "codex-general")!.metric(id: "codex-7d", window: .weekly7d, usedPercent: 95, resetsAt: resetDate)
+            let lowBurstMetric = ModelCatalog.pool(id: "codex-general")!.metric(id: "codex-5h", window: .burst5h, usedPercent: 10, resetsAt: resetDate)
+            let lowCodexSnap = ProviderQuotaSnapshot(provider: .codex, authState: .authenticated, metrics: [lowBurstMetric, lowWeeklyMetric])
+            let expectedResetStr = lowWeeklyMetric.formattedCompactResetDate()!
+            precondition(expectedResetStr.contains(".") && (expectedResetStr.hasSuffix("am") || expectedResetStr.hasSuffix("pm")), "Expected compact reset format like Nov.26 8:34am")
+            precondition(summary(QuotaPreferencesData(), lowCodexSnap) == "5% (\(expectedResetStr))", "Expected reset date in parentheses when weekly < 10%")
+            precondition(summary(dual(.capsulePills), lowCodexSnap) == "90% 5h · 5% 7d (\(expectedResetStr))", "Expected reset date next to 7d in dual window mode")
+            let disabledResetPrefs = QuotaPreferencesData(showWeeklyResetBelowThreshold: false)
+            precondition(summary(disabledResetPrefs, lowCodexSnap) == "5%", "Expected no reset date when option is disabled")
+            let threshold70Prefs = QuotaPreferencesData(weeklyResetThresholdPercent: 70)
+            precondition(summary(threshold70Prefs, agySnap) == "60% (\(agyMetrics[1].formattedCompactResetDate()!))", "Expected reset date when weekly 60% < configured threshold 70%")
+            precondition(summary(QuotaPreferencesData(weeklyResetThresholdPercent: 60), agySnap) == "60%", "Expected strict < comparison for threshold")
 
             // Varios pools por proveedor en la barra superior
             let multiGemini = QuotaPreferencesData(menuBarPoolsByProvider: ["gemini": ["agy-argon", "agy-gemini"]])
@@ -322,8 +405,7 @@ enum QuotaCoreTestRunner {
                 ]
             )
             let claudeBoth = ["claude": ["claude-general", "claude-fable"]]
-            precondition(summary(dual(.parentheses5h, pools: claudeBoth), claudeSnap) == "87% (70% 7d) F 87%↗ (92% 7d)", "Expected shared 5h in each selected pool with a link marker")
-            precondition(summary(dual(.parentheses5h, pools: ["claude": ["claude-fable"]]), claudeSnap) == "87%↗ (92% 7d)", "Expected Fable alone to show the shared 5h")
+            precondition(summary(QuotaPreferencesData(summaryWindowMode: .burstOnly, menuBarPoolsByProvider: claudeBoth), claudeSnap) == "87% F 87%↗", "Expected shared 5h link in burstOnly mode")
 
             let capsuleTokens = dual(.capsulePills, pools: claudeBoth).summaryTokens(for: claudeSnap)
             precondition(capsuleTokens.map(\.poolId) == ["claude-general", "claude-fable"], "Expected distinct segments in catalog order")
@@ -331,40 +413,42 @@ enum QuotaCoreTestRunner {
             precondition(capsuleTokens[1].burst5hText == "87%" && capsuleTokens[1].weekly7dText == "92%" && capsuleTokens[1].burst5hIsShared, "Expected both windows and a shared marker in the second segment")
             precondition(summary(dual(.capsulePills, pools: claudeBoth), claudeSnap) == "87% 5h · 70% 7d F 87% 5h↗ · 92% 7d", "Expected labeled windows for multiple pool segments")
             for mode in QuotaDisplayMode.allCases {
-                var prefs = dual(.inlineDot)
+                var prefs = dual(.capsulePills)
                 prefs.quotaDisplayMode = mode
                 let burst = mode.formatMenuBarPercent(remainingPercent: 84)
                 let weekly = mode.formatMenuBarPercent(remainingPercent: 60)
                 precondition(summary(prefs, agySnap) == "\(burst) 5h · \(weekly) 7d", "Expected 5h first for every display mode")
             }
 
-            precondition(summary(dual(.inlineDot, pools: ["gemini": ["agy-argon"]]), agySnap) == "∞ 5h · 50% 7d", "Expected both windows with an explicit unlimited burst for Argon")
+            precondition(summary(dual(.capsulePills, pools: ["gemini": ["agy-argon"]]), agySnap) == "∞ 5h · 50% 7d", "Expected both windows with an explicit unlimited burst for Argon")
             let missingWeekly = ProviderQuotaSnapshot(provider: .codex, authState: .authenticated, metrics: [
                 ModelCatalog.pool(id: "codex-general")!.metric(id: "only-burst", window: .burst5h, usedPercent: 20)
             ])
-            precondition(summary(dual(.inlineDot), missingWeekly) == "80% 5h · — 7d", "Expected a missing weekly window to remain visible")
+            precondition(summary(dual(.capsulePills), missingWeekly) == "80% 5h · — 7d", "Expected a missing weekly window to remain visible")
             let missingBurst = ProviderQuotaSnapshot(provider: .codex, authState: .authenticated, metrics: [
                 ModelCatalog.pool(id: "codex-general")!.metric(id: "only-weekly", window: .weekly7d, usedPercent: 20)
             ])
-            precondition(summary(dual(.inlineDot), missingBurst) == "— 5h · 80% 7d", "Expected a missing burst to be unavailable rather than unlimited")
+            precondition(summary(dual(.capsulePills), missingBurst) == "— 5h · 80% 7d", "Expected a missing burst to be unavailable rather than unlimited")
             let scopedWithoutGeneral = ProviderQuotaSnapshot(provider: .claude, authState: .authenticated, metrics: [
                 ModelCatalog.claudeScopedPool(named: "Fable").metric(id: "scoped-only", window: .weekly7d, usedPercent: 8)
             ])
-            precondition(summary(dual(.inlineDot, pools: ["claude": ["claude-fable"]]), scopedWithoutGeneral) == "— 5h↗ · 92% 7d", "Expected a linked but unavailable burst when General is missing")
+            precondition(summary(dual(.capsulePills, pools: ["claude": ["claude-fable"]]), scopedWithoutGeneral) == "— 5h↗ · 92% 7d", "Expected a linked but unavailable burst when General is missing")
             precondition(capsuleTokens[1].burst5hDetail == L10n.shared5hNote(.es), "Expected a readable explanation of the shared window")
             precondition(AIProviderKind.claude.menuBarSymbol == "❋" && AIProviderKind.codex.menuBarSymbol == "⏣" && AIProviderKind.gemini.menuBarSymbol == "✦", "Expected the chosen provider symbols")
+            precondition(MenuBarDisplayStyle.allCases.contains(.highestOnly), "Expected highestOnly menu bar style")
 
             // Preferencias guardadas por versiones anteriores
             let legacyJSON = """
-            {"summaryWindowMode": "fiveHourAndSevenDay", "dualWindowLayoutStyle": "parentheses7d", "preferredPoolByProvider": {"gemini": "partner"}}
+            {"menuBarStyle": "lowestOnly", "summaryWindowMode": "fiveHourAndSevenDay", "dualWindowLayoutStyle": "parentheses7d", "preferredPoolByProvider": {"gemini": "partner"}}
             """.data(using: .utf8)!
             let legacy = try JSONDecoder().decode(QuotaPreferencesData.self, from: legacyJSON)
-            precondition(legacy.summaryWindowMode == .weeklyAndBurst && legacy.dualWindowLayoutStyle == .parentheses5h, "Expected legacy window settings to migrate")
+            precondition(legacy.menuBarStyle == .highestOnly, "Expected legacy lowestOnly style to migrate to highestOnly")
+            precondition(legacy.summaryWindowMode == .weeklyAndBurst && legacy.dualWindowLayoutStyle == .capsulePills, "Expected legacy window settings to migrate")
             precondition(legacy.menuBarPoolIds(for: .gemini) == ["agy-3p"], "Expected legacy pool category to migrate to a pool id")
             precondition(legacy.menuBarPoolIds(for: .claude) == ["claude-general"], "Expected General pool by default")
+            precondition(legacy.showWeeklyResetBelowThreshold == true && legacy.weeklyResetThresholdPercent == 10, "Expected default weekly reset alert settings")
 
             // Inferencia de pool desde el catálogo (snapshots cacheados sin datos de pool)
-            precondition(QuotaMetric(id: "agy-argon-pool", label: "x (7d)", usedPercent: 1).poolId == "agy-argon", "Expected Argon pool inferred from catalog keywords")
             precondition(QuotaMetric(id: "codex-secondary", label: "x", usedPercent: 1).poolSubtitle == ModelCatalog.pool(id: "codex-general")?.subtitle, "Expected Codex subtitle from catalog")
 
             precondition(L10n.generalPoolTitle(.de) == "Allgemeiner Pool", "Expected German translation for General Pool")
