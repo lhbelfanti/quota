@@ -75,6 +75,7 @@ public struct PoolDefinition: Identifiable, Equatable, Sendable {
             poolSubtitle: subtitle,
             poolCategory: category,
             windowKind: window,
+            menuBarTag: self.menuBarTag,
             weeklyAllowancePercentOfGeneral: weeklyAllowancePercentOfGeneral,
             weeklyUsedPercentOfGeneral: weeklyUsedPercentOfGeneral
         )
@@ -123,36 +124,13 @@ public enum ModelCatalog {
             matchKeywords: ["codex-review"]
         ),
 
-        // Gemini / Antigravity
+        // Gemini / Antigravity (fallback cuando aún no hay snapshot autenticado; en vivo se adapta desde la API)
         PoolDefinition(
             id: "agy-gemini",
             provider: .gemini,
             category: .core,
-            shortName: "Hydrogen · Flash · Pro",
-            models: ["Gemini 4 Hydrogen", "Gemini 3.8 Flash", "Gemini 2.5 Pro"],
-            apiModelKeys: [
-                "gemini-4-hydrogen-medium",
-                "gemini-3.8-flash-high",
-                "gemini-2.5-pro",
-                "gemini-3-flash",
-                "gemini-3.1-flash-lite"
-            ]
-        ),
-        PoolDefinition(
-            id: "agy-argon",
-            provider: .gemini,
-            category: .dedicated,
-            shortName: "Gemini 4 Argon · Orchestrator",
-            models: ["Gemini 4 Argon (Low / Med / High)", "Orchestrator"],
-            sharingArchitecture: .independentWeeklyOnly,
-            menuBarTag: "Ar",
-            matchKeywords: ["argon", "orchestrator"],
-            apiModelKeys: [
-                "gemini-4-argon-medium",
-                "gemini-4-argon-low",
-                "gemini-4-argon-high",
-                "gemini-pro-orchestrator-g1-pro"
-            ]
+            shortName: "Gemini Models",
+            models: ["Gemini 4 Neon", "Gemini 4 Carbon", "Gemini 4 Argon", "Gemini 4 Hydrogen", "Gemini 3.8 Flash"]
         ),
         PoolDefinition(
             id: "agy-3p",
@@ -160,13 +138,7 @@ public enum ModelCatalog {
             category: .partner,
             shortName: "Claude 5.5 · GPT-OSS 120B",
             models: ["Claude Opus 5.5", "Claude Sonnet 5.5", "GPT-OSS 120B"],
-            menuBarTag: "3P",
-            matchKeywords: ["3p", "claude", "gpt"],
-            apiModelKeys: [
-                "claude-sonnet-5-5-high",
-                "claude-opus-5-5-high",
-                "gpt-oss-120b-medium"
-            ]
+            menuBarTag: "3P"
         )
     ]
 
@@ -175,10 +147,39 @@ public enum ModelCatalog {
     }
 
     public static func selectablePools(for snapshot: ProviderQuotaSnapshot) -> [PoolDefinition] {
-        let definitions = pools(for: snapshot.provider)
-        guard snapshot.provider == .codex else { return definitions }
-        let reportedIds = Set(snapshot.metrics.map(\.poolId))
-        return definitions.filter { $0.category == .core || reportedIds.contains($0.id) }
+        if snapshot.provider == .codex {
+            let definitions = pools(for: .codex)
+            let reportedIds = Set(snapshot.metrics.map(\.poolId))
+            return definitions.filter { $0.category == .core || reportedIds.contains($0.id) }
+        }
+
+        let reportedPools = snapshot.pools
+        if snapshot.authState == .authenticated && !reportedPools.isEmpty {
+            return reportedPools.map { group in
+                let catalogPool = pool(id: group.id)
+                let shortName: String
+                if snapshot.provider == .gemini {
+                    let metricLabel = (group.weekly7dMetric ?? group.burst5hMetric ?? group.otherMetrics.first)?.label ?? ""
+                    let cleanLabel = metricLabel
+                        .replacingOccurrences(of: " (5h)", with: "")
+                        .replacingOccurrences(of: " (7d)", with: "")
+                    shortName = cleanLabel.isEmpty ? (catalogPool?.shortName ?? group.title) : cleanLabel
+                } else {
+                    shortName = catalogPool?.shortName ?? group.subtitle ?? group.title
+                }
+                return PoolDefinition(
+                    id: group.id,
+                    provider: snapshot.provider,
+                    category: group.category,
+                    shortName: shortName,
+                    models: catalogPool?.models ?? [],
+                    scopeDescription: group.subtitle ?? catalogPool?.scopeDescription,
+                    sharingArchitecture: group.sharingArchitecture,
+                    menuBarTag: group.menuBarTag ?? catalogPool?.menuBarTag
+                )
+            }
+        }
+        return pools(for: snapshot.provider)
     }
 
     public static func pool(id: String) -> PoolDefinition? {

@@ -188,11 +188,11 @@ public enum L10n {
         case (.fullNames, .it): return "Nomi + percentuale"
         case (.fullNames, .pt): return "Nomes + porcentagem"
 
-        case (.lowestOnly, .es): return "Solo la IA con menor cuota"
-        case (.lowestOnly, .en): return "Lowest quota AI only"
-        case (.lowestOnly, .de): return "Nur KI mit niedrigstem Kontingent"
-        case (.lowestOnly, .it): return "Solo IA con quota inferiore"
-        case (.lowestOnly, .pt): return "Apenas a IA com menor cota"
+        case (.highestOnly, .es): return "Solo la IA con mayor cuota"
+        case (.highestOnly, .en): return "Highest quota AI only"
+        case (.highestOnly, .de): return "Nur KI mit höchstem Kontingent"
+        case (.highestOnly, .it): return "Solo IA con quota maggiore"
+        case (.highestOnly, .pt): return "Apenas a IA com maior cota"
 
         case (.iconOnly, .es): return "Solo ícono (sin texto)"
         case (.iconOnly, .en): return "Icon only (no text)"
@@ -276,7 +276,10 @@ public enum L10n {
         if poolId == "codex-review" {
             return codexReviewTitle(lang)
         }
-        return ModelCatalog.pool(id: poolId)?.subtitle ?? fallback
+        if let fallback, !fallback.isEmpty {
+            return fallback
+        }
+        return ModelCatalog.pool(id: poolId)?.subtitle
     }
 
     public static func codexReviewTitle(_ lang: AppLanguage) -> String {
@@ -566,11 +569,11 @@ public enum L10n {
 
     public static func summaryWindowSectionTitle(_ lang: AppLanguage) -> String {
         switch lang {
-        case .es: return "Cuotas en porcentajes (7d vs 5h + 7d)"
-        case .en: return "Summary quotas (7d vs 5h + 7d)"
-        case .de: return "Kontingente in der Übersicht (7T vs. 5h + 7T)"
-        case .it: return "Quote nel riepilogo (7g vs 5h + 7g)"
-        case .pt: return "Cotas no resumo (7d vs 5h + 7d)"
+        case .es: return "Cuotas en porcentajes (7d / 5h / 5h + 7d)"
+        case .en: return "Summary quotas (7d / 5h / 5h + 7d)"
+        case .de: return "Kontingente in der Übersicht (7T / 5h / 5h + 7T)"
+        case .it: return "Quote nel riepilogo (7g / 5h / 5h + 7g)"
+        case .pt: return "Cotas no resumo (7d / 5h / 5h + 7d)"
         }
     }
 
@@ -581,6 +584,12 @@ public enum L10n {
         case (.weeklyOnly, .de): return "Nur 7-Tage-Kontingent (7T)"
         case (.weeklyOnly, .it): return "Solo quota di 7 giorni (7g)"
         case (.weeklyOnly, .pt): return "Apenas cota de 7 dias (7d)"
+
+        case (.burstOnly, .es): return "Solo ventana de 5 horas (5h)"
+        case (.burstOnly, .en): return "5-hour window only (5h)"
+        case (.burstOnly, .de): return "Nur 5-Stunden-Fenster (5h)"
+        case (.burstOnly, .it): return "Solo finestra di 5 ore (5h)"
+        case (.burstOnly, .pt): return "Apenas janela de 5 horas (5h)"
 
         case (.weeklyAndBurst, .es): return "Ventana de 5 horas + Cuota de 7 días (5h + 7d)"
         case (.weeklyAndBurst, .en): return "5-hour window + 7-day weekly quota (5h + 7d)"
@@ -602,60 +611,47 @@ public enum L10n {
 
     public static func dualWindowLayoutStyleTitle(_ style: DualWindowLayoutStyle, _ lang: AppLanguage) -> String {
         switch (style, lang) {
-        case (.stackedTwoLines, .es):
-            return "1. Dos líneas apiladas (5h arriba / 7d abajo)"
-        case (.stackedTwoLines, .en):
-            return "1. Two stacked lines (5h top / 7d bottom)"
-        case (.stackedTwoLines, .de):
-            return "1. Zwei Zeilen gestapelt (5h oben / 7T unten)"
-        case (.stackedTwoLines, .it):
-            return "1. Due righe impilate (5h sopra / 7g sotto)"
-        case (.stackedTwoLines, .pt):
-            return "1. Duas linhas empilhadas (5h cima / 7d baixo)"
-
-        case (.parentheses5h, .es):
-            return "2A. Con paréntesis: ❋ 79% (34% 7d)"
-        case (.parentheses5h, .en):
-            return "2A. With parentheses: ❋ 79% (34% 7d)"
-        case (.parentheses5h, .de):
-            return "2A. Mit Klammern: ❋ 79% (34% 7d)"
-        case (.parentheses5h, .it):
-            return "2A. Con parentesi: ❋ 79% (34% 7d)"
-        case (.parentheses5h, .pt):
-            return "2A. Com parênteses: ❋ 79% (34% 7d)"
-
-        case (.subscripts, .es):
-            return "2B. Subíndices con barra: ❋ 79%₅ₕ 34%₇𝒹 │ ⏣ …"
-        case (.subscripts, .en):
-            return "2B. Subscripts with bar: ❋ 79%₅ₕ 34%₇𝒹 │ ⏣ …"
-        case (.subscripts, .de):
-            return "2B. Tiefgestellt mit Trennstrich: ❋ 79%₅ₕ 34%₇𝒹 │ ⏣ …"
-        case (.subscripts, .it):
-            return "2B. Pedici con barra: ❋ 79%₅ₕ 34%₇𝒹 │ ⏣ …"
-        case (.subscripts, .pt):
-            return "2B. Subscritos com barra: ❋ 79%₅ₕ 34%₇𝒹 │ ⏣ …"
-
         case (.capsulePills, .es):
-            return "3. Mini cápsulas: [ ❋ 79% 5h · 34% 7d ]"
+            return "Mini cápsulas: [ ❋ 79% 5h · 34% 7d ]"
         case (.capsulePills, .en):
-            return "3. Mini capsules: [ ❋ 79% 5h · 34% 7d ]"
+            return "Mini capsules: [ ❋ 79% 5h · 34% 7d ]"
         case (.capsulePills, .de):
-            return "3. Mini-Kapseln: [ ❋ 79% 5h · 34% 7d ]"
+            return "Mini-Kapseln: [ ❋ 79% 5h · 34% 7d ]"
         case (.capsulePills, .it):
-            return "3. Mini capsule: [ ❋ 79% 5h · 34% 7d ]"
+            return "Mini capsule: [ ❋ 79% 5h · 34% 7d ]"
         case (.capsulePills, .pt):
-            return "3. Mini cápsulas: [ ❋ 79% 5h · 34% 7d ]"
+            return "Mini cápsulas: [ ❋ 79% 5h · 34% 7d ]"
 
-        case (.inlineDot, .es):
-            return "4. Clásico en línea: ❋ 79% 5h · 34% 7d"
-        case (.inlineDot, .en):
-            return "4. Classic inline: ❋ 79% 5h · 34% 7d"
-        case (.inlineDot, .de):
-            return "4. Klassisch einzeilig: ❋ 79% 5h · 34% 7d"
-        case (.inlineDot, .it):
-            return "4. Classico in linea: ❋ 79% 5h · 34% 7d"
-        case (.inlineDot, .pt):
-            return "4. Clássico em linha: ❋ 79% 5h · 34% 7d"
+        case (.stackedTwoLines, .es):
+            return "Dos líneas apiladas (5h arriba / 7d abajo)"
+        case (.stackedTwoLines, .en):
+            return "Two stacked lines (5h top / 7d bottom)"
+        case (.stackedTwoLines, .de):
+            return "Zwei Zeilen gestapelt (5h oben / 7T unten)"
+        case (.stackedTwoLines, .it):
+            return "Due righe impilate (5h sopra / 7g sotto)"
+        case (.stackedTwoLines, .pt):
+            return "Duas linhas empilhadas (5h cima / 7d baixo)"
+        }
+    }
+
+    public static func weeklyResetAlertToggleLabel(_ lang: AppLanguage) -> String {
+        switch lang {
+        case .es: return "Mostrar próximo reset si 7d está por debajo del umbral"
+        case .en: return "Show next reset when 7d is below threshold"
+        case .de: return "Nächsten Reset anzeigen, wenn 7T unter Schwellenwert"
+        case .it: return "Mostra prossimo reset se 7g è sotto la soglia"
+        case .pt: return "Mostrar próximo reset se 7d estiver abaixo do limite"
+        }
+    }
+
+    public static func weeklyResetThresholdLabel(_ percent: Int, _ lang: AppLanguage) -> String {
+        switch lang {
+        case .es: return "Umbral de alerta (7d < \(percent)%)"
+        case .en: return "Alert threshold (7d < \(percent)%)"
+        case .de: return "Schwellenwert (7T < \(percent)%)"
+        case .it: return "Soglia di avviso (7g < \(percent)%)"
+        case .pt: return "Limite de alerta (7d < \(percent)%)"
         }
     }
 

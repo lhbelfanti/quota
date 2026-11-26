@@ -101,6 +101,7 @@ public struct QuotaMetric: Codable, Identifiable, Equatable, Sendable {
     public let poolSubtitle: String?
     public let poolCategory: QuotaPoolCategory
     public let windowKind: QuotaWindowKind
+    public let menuBarTag: String?
     /// Si es un sub-límite semanal (ej. Claude Fable), porcentaje máximo permitido del presupuesto semanal total (ej. 50%).
     public let weeklyAllowancePercentOfGeneral: Double?
     /// Si es un sub-límite semanal (ej. Claude Fable), porcentaje ya consumido respecto del presupuesto semanal total (ej. 4%).
@@ -117,6 +118,7 @@ public struct QuotaMetric: Codable, Identifiable, Equatable, Sendable {
         poolSubtitle: String? = nil,
         poolCategory: QuotaPoolCategory? = nil,
         windowKind: QuotaWindowKind? = nil,
+        menuBarTag: String? = nil,
         weeklyAllowancePercentOfGeneral: Double? = nil,
         weeklyUsedPercentOfGeneral: Double? = nil
     ) {
@@ -134,13 +136,14 @@ public struct QuotaMetric: Codable, Identifiable, Equatable, Sendable {
         self.poolSubtitle = poolSubtitle ?? inferred.poolSubtitle
         self.poolCategory = poolCategory ?? inferred.poolCategory
         self.windowKind = windowKind ?? inferred.windowKind
+        self.menuBarTag = menuBarTag
         self.weeklyAllowancePercentOfGeneral = weeklyAllowancePercentOfGeneral
         self.weeklyUsedPercentOfGeneral = weeklyUsedPercentOfGeneral
     }
 
     enum CodingKeys: String, CodingKey {
         case id, label, usedPercent, remainingPercent, resetsAt, detail
-        case poolId, poolTitle, poolSubtitle, poolCategory, windowKind
+        case poolId, poolTitle, poolSubtitle, poolCategory, windowKind, menuBarTag
         case weeklyAllowancePercentOfGeneral, weeklyUsedPercentOfGeneral
     }
 
@@ -158,6 +161,7 @@ public struct QuotaMetric: Codable, Identifiable, Equatable, Sendable {
         let poolSubtitle = try container.decodeIfPresent(String.self, forKey: .poolSubtitle) ?? inferred.poolSubtitle
         let poolCategory = try container.decodeIfPresent(QuotaPoolCategory.self, forKey: .poolCategory) ?? inferred.poolCategory
         let windowKind = try container.decodeIfPresent(QuotaWindowKind.self, forKey: .windowKind) ?? inferred.windowKind
+        let menuBarTag = try container.decodeIfPresent(String.self, forKey: .menuBarTag)
         let weeklyAllowancePercentOfGeneral = try container.decodeIfPresent(Double.self, forKey: .weeklyAllowancePercentOfGeneral)
         let weeklyUsedPercentOfGeneral = try container.decodeIfPresent(Double.self, forKey: .weeklyUsedPercentOfGeneral)
 
@@ -172,6 +176,7 @@ public struct QuotaMetric: Codable, Identifiable, Equatable, Sendable {
             poolSubtitle: poolSubtitle,
             poolCategory: poolCategory,
             windowKind: windowKind,
+            menuBarTag: menuBarTag,
             weeklyAllowancePercentOfGeneral: weeklyAllowancePercentOfGeneral,
             weeklyUsedPercentOfGeneral: weeklyUsedPercentOfGeneral
         )
@@ -235,6 +240,17 @@ public struct QuotaMetric: Codable, Identifiable, Equatable, Sendable {
             return "\(minutes)m"
         }
     }
+
+    public func formattedCompactResetDate() -> String? {
+        guard let resetsAt else { return nil }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = .current
+        formatter.amSymbol = "am"
+        formatter.pmSymbol = "pm"
+        formatter.dateFormat = "MMM.d h:mma"
+        return formatter.string(from: resetsAt)
+    }
 }
 
 /// Agrupación lógica de un Pool de cuota (ej. un Pool puede tener su ventana de ráfaga 5h y su presupuesto semanal 7d).
@@ -250,6 +266,8 @@ public struct QuotaPoolGroup: Identifiable, Equatable, Sendable {
     public let sharedBurst5hMetric: QuotaMetric?
     /// Arquitectura de compartición/independencia del pool.
     public let sharingArchitecture: PoolSharingArchitecture
+    /// Etiqueta corta para la barra superior cuando hay varios pools visibles.
+    public let menuBarTag: String?
 
     public init(
         id: String,
@@ -260,7 +278,8 @@ public struct QuotaPoolGroup: Identifiable, Equatable, Sendable {
         weekly7dMetric: QuotaMetric?,
         otherMetrics: [QuotaMetric] = [],
         sharedBurst5hMetric: QuotaMetric? = nil,
-        sharingArchitecture: PoolSharingArchitecture = .standardDual
+        sharingArchitecture: PoolSharingArchitecture = .standardDual,
+        menuBarTag: String? = nil
     ) {
         self.id = id
         self.title = title
@@ -271,6 +290,7 @@ public struct QuotaPoolGroup: Identifiable, Equatable, Sendable {
         self.otherMetrics = otherMetrics
         self.sharedBurst5hMetric = sharedBurst5hMetric
         self.sharingArchitecture = sharingArchitecture
+        self.menuBarTag = menuBarTag
     }
 
     /// Métrica de 5h efectiva (propia o compartida con el Pool General en el caso de Fable).
@@ -345,9 +365,11 @@ public struct ProviderQuotaSnapshot: Codable, Identifiable, Equatable, Sendable 
             let weekly = items.first(where: { $0.windowKind == .weekly7d })
             let others = items.filter { $0.windowKind == .custom }
             let subtitle = items.compactMap(\.poolSubtitle).first ?? first.detail
+            let menuBarTag = items.compactMap(\.menuBarTag).first ?? ModelCatalog.pool(id: pid)?.menuBarTag
 
+            let defaultDedicatedArch: PoolSharingArchitecture = provider == .claude ? .shared5hAndScopedWeekly : .independentWeeklyOnly
             let configuredArchitecture = ModelCatalog.pool(id: pid)?.sharingArchitecture
-                ?? (provider == .claude && first.poolCategory == .dedicated ? .shared5hAndScopedWeekly : .standardDual)
+                ?? (first.poolCategory == .dedicated ? defaultDedicatedArch : .standardDual)
             let architecture: PoolSharingArchitecture = burst == nil ? configuredArchitecture : .standardDual
             let shared5h = architecture == .shared5hAndScopedWeekly ? coreBurst5h : nil
 
@@ -360,7 +382,8 @@ public struct ProviderQuotaSnapshot: Codable, Identifiable, Equatable, Sendable 
                 weekly7dMetric: weekly,
                 otherMetrics: others,
                 sharedBurst5hMetric: shared5h,
-                sharingArchitecture: architecture
+                sharingArchitecture: architecture,
+                menuBarTag: menuBarTag
             )
         }
 
