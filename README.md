@@ -70,7 +70,7 @@ Addable directly from **Right-click Desktop → `Edit Widgets...` → `AIQuota`*
    - Reads existing local CLI credentials from your machine at runtime without storing or exposing any API keys in the repository:
      - **Claude**: macOS Keychain (`Claude Code-credentials`) or `~/.claude/.credentials.json`.
      - **Codex**: `~/.codex/auth.json`.
-     - **Gemini / Antigravity**: macOS Keychain (`gemini` / `antigravity` or `gemini-cli-oauth`) or `~/.gemini/oauth_creds.json`.
+     - **Gemini / Antigravity**: `~/.gemini/antigravity-cli/antigravity-oauth-token`, macOS Keychain (`gemini` / `antigravity` or `gemini-cli-oauth`), or `~/.gemini/oauth_creds.json`.
 
 ## Set up & run
 
