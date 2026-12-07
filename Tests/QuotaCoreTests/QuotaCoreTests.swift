@@ -459,6 +459,103 @@ enum QuotaCoreTestRunner {
             fatalError("Gemini test failed: \(error)")
         }
 
+        // 4. Test Gemini / Antigravity Credential & Symlinked CLI Discovery
+        do {
+            let fm = FileManager.default
+            let tempRoot = fm.temporaryDirectory.appendingPathComponent("aiquota-tests-\(UUID().uuidString)", isDirectory: true)
+            try fm.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+            defer { try? fm.removeItem(at: tempRoot) }
+
+            let geminiDir = tempRoot.appendingPathComponent(".gemini", isDirectory: true)
+            let agyDir = geminiDir.appendingPathComponent("antigravity-cli", isDirectory: true)
+            try fm.createDirectory(at: agyDir, withIntermediateDirectories: true)
+
+            let now = Date(timeIntervalSince1970: 1_800_000_000) // Fixed reference timestamp
+            let futureISO = "2027-01-15T12:00:00.123456-03:00"
+            let pastISO = "2026-01-01T00:00:00Z"
+
+            let agyFileJSON = """
+            {
+              "token": {
+                "access_token": "fake-agy-file-token",
+                "token_type": "Bearer",
+                "refresh_token": "fake-agy-refresh",
+                "expiry": "\(futureISO)",
+                "expires_in": 3599
+              },
+              "auth_method": "consumer",
+              "id_token_email": "user@example.com"
+            }
+            """
+            let agyTokenURL = agyDir.appendingPathComponent("antigravity-oauth-token")
+            try agyFileJSON.data(using: .utf8)!.write(to: agyTokenURL)
+
+            // 4a. Reads new antigravity-cli/antigravity-oauth-token file
+            let fromFile = GeminiProviderClient.readCredentials(in: geminiDir, keychainReader: { _, _ in nil }, now: now)
+            precondition(fromFile?.access_token == "fake-agy-file-token", "Expected access token from antigravity-oauth-token")
+            precondition(fromFile?.email == "user@example.com", "Expected email from antigravity-oauth-token")
+            precondition(fromFile?.expiry_date != nil, "Expected fractional ISO8601 expiry date to parse")
+
+            // 4b. Decodes legacy go-keyring-base64 payload and prefers newer unexpired token
+            let legacyKeychainJSON = """
+            {"auth_method":"consumer","id_token_email":"old@example.com","token":{"access_token":"fake-legacy-keychain","refresh_token":"r","token_type":"Bearer","expiry":"\(pastISO)"}}
+            """
+            let legacyKeychainValue = "go-keyring-base64:" + Data(legacyKeychainJSON.utf8).base64EncodedString()
+            let decodedKeychain = GeminiProviderClient.decodeAntigravityCredentials(from: legacyKeychainValue)
+            precondition(decodedKeychain?.access_token == "fake-legacy-keychain", "Expected legacy go-keyring-base64 payload to decode")
+
+            let selectedOverExpiredKeychain = GeminiProviderClient.readCredentials(
+                in: geminiDir,
+                keychainReader: { service, account in
+                    (service == "gemini" && account == "antigravity") ? legacyKeychainValue : nil
+                },
+                now: now
+            )
+            precondition(selectedOverExpiredKeychain?.access_token == "fake-agy-file-token", "Expected fresh antigravity-oauth-token over expired keychain entry")
+
+            // 4c. Prefers fresh ~/.gemini/oauth_creds.json when antigravity-oauth-token is expired
+            let expiredAgyJSON = """
+            {"auth_method":"consumer","id_token_email":"user@example.com","token":{"access_token":"fake-expired-agy","refresh_token":"r","token_type":"Bearer","expiry":"\(pastISO)"}}
+            """
+            try expiredAgyJSON.data(using: .utf8)!.write(to: agyTokenURL)
+            let oauthCredsJSON = """
+            {"access_token":"fake-fresh-oauth-creds","refresh_token":"r2","token_type":"Bearer","expiry_date":\((now.timeIntervalSince1970 + 3600) * 1000.0)}
+            """
+            try oauthCredsJSON.data(using: .utf8)!.write(to: geminiDir.appendingPathComponent("oauth_creds.json"))
+
+            let selectedFreshOAuth = GeminiProviderClient.readCredentials(in: geminiDir, keychainReader: { _, _ in nil }, now: now)
+            precondition(selectedFreshOAuth?.access_token == "fake-fresh-oauth-creds", "Expected fresh oauth_creds.json to win over expired antigravity-oauth-token")
+
+            // 4d. Resolves symlinked Homebrew Cellar gemini binary to oauth2.js
+            let cellarDist = tempRoot.appendingPathComponent("Cellar/gemini-cli/0.35.3/libexec/lib/node_modules/@google/gemini-cli/dist", isDirectory: true)
+            let oauthDir = tempRoot.appendingPathComponent("Cellar/gemini-cli/0.35.3/libexec/lib/node_modules/@google/gemini-cli/node_modules/@google/gemini-cli-core/dist/src/code_assist", isDirectory: true)
+            let binDir = tempRoot.appendingPathComponent("bin", isDirectory: true)
+            try fm.createDirectory(at: cellarDist, withIntermediateDirectories: true)
+            try fm.createDirectory(at: oauthDir, withIntermediateDirectories: true)
+            try fm.createDirectory(at: binDir, withIntermediateDirectories: true)
+
+            let entryJS = cellarDist.appendingPathComponent("index.js")
+            try "console.log('gemini');".data(using: .utf8)!.write(to: entryJS)
+            let symlinkBin = binDir.appendingPathComponent("gemini")
+            try fm.createSymbolicLink(at: symlinkBin, withDestinationURL: entryJS)
+
+            let syntheticClientID = "123456789012-testclient" + ".apps.googleusercontent.com"
+            let syntheticSecret = "GOCSPX-" + "DummySecretForUnitTest123"
+            let oauthJS = oauthDir.appendingPathComponent("oauth2.js")
+            try "const OAUTH_CLIENT_ID = '\(syntheticClientID)';\nconst OAUTH_CLIENT_SECRET = '\(syntheticSecret)';\n"
+                .data(using: .utf8)!
+                .write(to: oauthJS)
+
+            let candidateFiles = GeminiProviderClient.candidateOAuthClientFiles(binaryPaths: [symlinkBin.path])
+            let resolvedOAuthPath = oauthJS.resolvingSymlinksInPath().path
+            precondition(candidateFiles.contains(resolvedOAuthPath), "Expected Cellar symlink traversal to discover oauth2.js")
+            let pairs = GeminiProviderClient.extractOAuthClientPairs(from: [resolvedOAuthPath])
+            precondition(pairs.count == 1 && pairs[0].0 == syntheticClientID && pairs[0].1 == syntheticSecret, "Expected OAuth client pair extraction from symlinked CLI path")
+            passed += 1
+        } catch {
+            fatalError("Gemini credential discovery test failed: \(error)")
+        }
+
         print("✓ All \(passed) test suites passed!")
     }
 }
