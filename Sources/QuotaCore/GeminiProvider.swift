@@ -899,51 +899,112 @@ public struct GeminiProviderClient: Sendable {
     }
 
     public func readCredentials() -> StoredOAuthCreds? {
-        // 1. Check Antigravity (`agy`) Keychain entry: service="gemini", account="antigravity"
-        // Format: "go-keyring-base64:<base64-json>"
-        if let raw = KeychainHelper.readGenericPassword(service: "gemini", account: "antigravity") {
-            let prefix = "go-keyring-base64:"
-            let b64 = raw.hasPrefix(prefix) ? String(raw.dropFirst(prefix.count)) : raw
-            if let decodedData = Data(base64Encoded: b64.trimmingCharacters(in: .whitespacesAndNewlines)),
-               let payload = try? JSONDecoder().decode(AntigravityKeyringPayload.self, from: decodedData),
-               let token = payload.token,
-               let accessToken = token.access_token,
-               !accessToken.isEmpty {
-                let expiryMs = Self.parseISO8601(token.expiry).map { $0.timeIntervalSince1970 * 1000.0 }
-                return StoredOAuthCreds(
-                    access_token: accessToken,
-                    refresh_token: token.refresh_token,
-                    token_type: token.token_type ?? "Bearer",
-                    expiry_date: expiryMs,
-                    email: payload.id_token_email
-                )
+        let geminiDir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".gemini")
+        return Self.readCredentials(
+            in: geminiDir,
+            keychainReader: { service, account in
+                KeychainHelper.readGenericPassword(service: service, account: account)
             }
+        )
+    }
+
+    public static func readCredentials(
+        in geminiDirectory: URL,
+        keychainReader: (String, String) -> String?,
+        now: Date = Date()
+    ) -> StoredOAuthCreds? {
+        var candidates: [StoredOAuthCreds] = []
+
+        // 1. Check current Antigravity CLI (`agy`) token file: ~/.gemini/antigravity-cli/antigravity-oauth-token
+        let agyTokenURL = geminiDirectory.appendingPathComponent("antigravity-cli/antigravity-oauth-token")
+        if let raw = try? String(contentsOf: agyTokenURL, encoding: .utf8),
+           let creds = decodeAntigravityCredentials(from: raw) {
+            candidates.append(creds)
         }
 
-        // 2. Check ~/.gemini/oauth_creds.json
-        let fileURL = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".gemini/oauth_creds.json")
+        // 2. Check legacy Antigravity (`agy`) Keychain entry: service="gemini", account="antigravity"
+        if let raw = keychainReader("gemini", "antigravity"),
+           let creds = decodeAntigravityCredentials(from: raw) {
+            candidates.append(creds)
+        }
+
+        // 3. Check ~/.gemini/oauth_creds.json
+        let fileURL = geminiDirectory.appendingPathComponent("oauth_creds.json")
         if let data = try? Data(contentsOf: fileURL),
            let creds = try? JSONDecoder().decode(StoredOAuthCreds.self, from: data),
-           creds.access_token != nil {
-            return creds
+           let token = creds.access_token,
+           !token.isEmpty {
+            candidates.append(creds)
         }
 
-        // 3. Check Keychain "gemini-cli-oauth" (account "main-account")
-        if let raw = KeychainHelper.readGenericPassword(service: "gemini-cli-oauth", account: "main-account"),
+        // 4. Check Keychain "gemini-cli-oauth" (account "main-account")
+        if let raw = keychainReader("gemini-cli-oauth", "main-account"),
            let data = raw.data(using: .utf8),
            let wrapper = try? JSONDecoder().decode(KeychainMCPWrapper.self, from: data),
-           let token = wrapper.token {
-            return StoredOAuthCreds(
-                access_token: token.accessToken,
-                refresh_token: token.refreshToken,
-                token_type: token.tokenType,
-                scope: token.scope,
-                expiry_date: token.expiresAt
+           let token = wrapper.token,
+           let accessToken = token.accessToken,
+           !accessToken.isEmpty {
+            candidates.append(
+                StoredOAuthCreds(
+                    access_token: accessToken,
+                    refresh_token: token.refreshToken,
+                    token_type: token.tokenType,
+                    scope: token.scope,
+                    expiry_date: token.expiresAt
+                )
             )
         }
 
-        return nil
+        return selectBestCredentials(from: candidates, now: now)
+    }
+
+    public static func decodeAntigravityCredentials(from raw: String) -> StoredOAuthCreds? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        let prefix = "go-keyring-base64:"
+        let payloadData: Data?
+        if trimmed.hasPrefix(prefix) {
+            let b64 = String(trimmed.dropFirst(prefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            payloadData = Data(base64Encoded: b64)
+        } else if trimmed.hasPrefix("{") {
+            payloadData = trimmed.data(using: .utf8)
+        } else {
+            payloadData = Data(base64Encoded: trimmed)
+        }
+
+        guard let data = payloadData,
+              let payload = try? JSONDecoder().decode(AntigravityKeyringPayload.self, from: data),
+              let token = payload.token,
+              let accessToken = token.access_token,
+              !accessToken.isEmpty else {
+            return nil
+        }
+
+        let expiryMs = parseISO8601(token.expiry).map { $0.timeIntervalSince1970 * 1000.0 }
+        return StoredOAuthCreds(
+            access_token: accessToken,
+            refresh_token: token.refresh_token,
+            token_type: token.token_type ?? "Bearer",
+            expiry_date: expiryMs,
+            email: payload.id_token_email
+        )
+    }
+
+    private static func selectBestCredentials(from candidates: [StoredOAuthCreds], now: Date) -> StoredOAuthCreds? {
+        guard !candidates.isEmpty else { return nil }
+        let nowMs = now.timeIntervalSince1970 * 1000.0
+
+        let unexpired = candidates.filter { ($0.expiry_date ?? -1) > nowMs }
+        if let bestUnexpired = unexpired.max(by: { ($0.expiry_date ?? 0) < ($1.expiry_date ?? 0) }) {
+            return bestUnexpired
+        }
+
+        if let unknownExpiry = candidates.first(where: { $0.expiry_date == nil }) {
+            return unknownExpiry
+        }
+
+        return candidates.max(by: { ($0.expiry_date ?? -.infinity) < ($1.expiry_date ?? -.infinity) })
     }
 
     public static func saveCredentials(_ creds: StoredOAuthCreds, email: String? = nil) {
@@ -1000,11 +1061,51 @@ public struct GeminiProviderClient: Sendable {
     /// Reads OAuth client configuration dynamically from locally installed `gemini` CLI files on disk if present,
     /// avoiding any hardcoded OAuth client secrets in the repository.
     public static func discoverLocalInstalledCLIClients() -> [(String, String)] {
-        let candidatePaths = [
-            "/usr/local/lib/node_modules/@google/gemini-cli/node_modules/@google/gemini-cli-core/dist/src/code_assist/oauth2.js",
-            "/opt/homebrew/lib/node_modules/@google/gemini-cli/node_modules/@google/gemini-cli-core/dist/src/code_assist/oauth2.js"
+        var binaryPaths: [String] = []
+        if let resolved = AuthController.resolveBinary(named: "gemini") {
+            binaryPaths.append(resolved)
+        }
+        return extractOAuthClientPairs(from: candidateOAuthClientFiles(binaryPaths: binaryPaths))
+    }
+
+    public static func candidateOAuthClientFiles(binaryPaths: [String] = []) -> [String] {
+        let relativeOAuthSuffix = "node_modules/@google/gemini-cli-core/dist/src/code_assist/oauth2.js"
+        let directOAuthSuffix = "@google/gemini-cli-core/dist/src/code_assist/oauth2.js"
+        let fullPackageSuffix = "node_modules/@google/gemini-cli/\(relativeOAuthSuffix)"
+
+        var rawCandidates = [
+            "/usr/local/lib/\(fullPackageSuffix)",
+            "/opt/homebrew/lib/\(fullPackageSuffix)",
+            "/usr/local/opt/gemini-cli/libexec/lib/\(fullPackageSuffix)",
+            "/opt/homebrew/opt/gemini-cli/libexec/lib/\(fullPackageSuffix)"
         ]
+
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let allBinaries = binaryPaths + [
+            "\(home)/.local/bin/gemini",
+            "/opt/homebrew/bin/gemini",
+            "/usr/local/bin/gemini",
+            "/usr/bin/gemini"
+        ]
+
+        for binPath in allBinaries where FileManager.default.fileExists(atPath: binPath) {
+            var current = URL(fileURLWithPath: binPath).resolvingSymlinksInPath()
+            for _ in 0..<6 {
+                current = current.deletingLastPathComponent()
+                rawCandidates.append(current.appendingPathComponent(relativeOAuthSuffix).path)
+                rawCandidates.append(current.appendingPathComponent(directOAuthSuffix).path)
+                rawCandidates.append(current.appendingPathComponent("libexec/lib/\(fullPackageSuffix)").path)
+                rawCandidates.append(current.appendingPathComponent("lib/\(fullPackageSuffix)").path)
+                if current.path == "/" { break }
+            }
+        }
+
+        return deduplicatedStrings(rawCandidates)
+    }
+
+    public static func extractOAuthClientPairs(from candidatePaths: [String]) -> [(String, String)] {
         var results: [(String, String)] = []
+        var seen: Set<String> = []
         let idPattern = #"(\d{10,}-[a-z0-9]+\.apps\.googleusercontent\.com)"#
         let secretPattern = #"(GOCSPX-[A-Za-z0-9_-]+)"#
 
@@ -1014,7 +1115,12 @@ public struct GeminiProviderClient: Sendable {
                   let secretRange = content.range(of: secretPattern, options: .regularExpression) else {
                 continue
             }
-            results.append((String(content[idRange]), String(content[secretRange])))
+            let clientID = String(content[idRange])
+            let clientSecret = String(content[secretRange])
+            let pairKey = "\(clientID)|\(clientSecret)"
+            if seen.insert(pairKey).inserted {
+                results.append((clientID, clientSecret))
+            }
         }
         return results
     }

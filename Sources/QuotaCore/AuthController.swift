@@ -31,9 +31,12 @@ public enum AuthController {
             let authFile = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex/auth.json")
             try? FileManager.default.removeItem(at: authFile)
         case .gemini:
-            let oauthFile = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".gemini/oauth_creds.json")
+            let geminiDir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".gemini")
+            let agyTokenFile = geminiDir.appendingPathComponent("antigravity-cli/antigravity-oauth-token")
+            try? FileManager.default.removeItem(at: agyTokenFile)
+            let oauthFile = geminiDir.appendingPathComponent("oauth_creds.json")
             try? FileManager.default.removeItem(at: oauthFile)
-            let accountsFile = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".gemini/google_accounts.json")
+            let accountsFile = geminiDir.appendingPathComponent("google_accounts.json")
             try? FileManager.default.removeItem(at: accountsFile)
             _ = try? await runProcess(
                 executable: "/usr/bin/security",
